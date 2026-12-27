@@ -59,8 +59,8 @@ public class Box extends Service {
         thread = null;
     }
     private void unpack(String r) throws Exception {
-        say("Unpacking Linux"); File f = new File(getExternalFilesDir(null), "rootfs.tar.zst"); long total; InputStream in;
-        if (f.exists()) { in = new FileInputStream(f); total = f.length(); }
+        say("Unpacking Linux"); File f = new File(getFilesDir(), "rootfs.tar.zst"); if (!f.canRead()) f = new File(getExternalFilesDir(null), "rootfs.tar.zst"); long total; InputStream in;
+        if (f.canRead()) { in = new FileInputStream(f); total = f.length(); }
         else { android.content.res.AssetFileDescriptor a = getAssets().openFd("rootfs.tar.zst"); total = a.getLength(); in = a.createInputStream(); }
         new File(r).mkdirs(); Process p = new ProcessBuilder(lib("unpack"), "-", r).redirectErrorStream(true).start(); byte[] buf = new byte[1 << 20]; long done = 0; int n, last = -1;
         try (OutputStream out = p.getOutputStream()) { while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); done += n; int c = (int) (done * 100 / total); if (c != last) say("Unpacking Linux: " + (last = c) + "%"); } } catch (IOException e) { Log.e(TAG, "unpack", e); }

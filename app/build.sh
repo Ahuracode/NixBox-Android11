@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the APK without Gradle, SDK or NDK: aapt2, javac, D8, apksigner; clang against Android's own headers and the phone's libraries.
-# ROOTFS=1 puts the root file system in; without it the app takes Android/data/org.nixbox/files/rootfs.tar.zst.
+# ROOTFS=1 puts the root file system in; without it the app takes files/rootfs.tar.zst from its own storage (run-as) or Android/data.
 set -euo pipefail
 cd "$(dirname "$0")"; W=${NIX_WORK:-$HOME/nixbox-work}; A=${AOSP:-$HOME/droidbox-work/aosp}; J=$W/sdk/android-all.jar; B=$W/build/apk; L=$B/lib/arm64-v8a
 rm -rf "$B"; mkdir -p "$B"/{gen,classes,dex,res,jni} "$L"

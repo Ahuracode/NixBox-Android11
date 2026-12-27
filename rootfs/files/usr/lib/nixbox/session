@@ -3,13 +3,17 @@
 . /etc/profile.d/nixbox.sh; L=/var/log/nixbox; cd ~
 for f in speaker mic mic-wanted; do [ -p /run/nixbox/$f ] || mkfifo /run/nixbox/$f; done
 dbus-daemon --session --address=$DBUS_SESSION_BUS_ADDRESS --fork --nopidfile 2>$L/dbus.log
-pulseaudio --daemonize=no --exit-idle-time=-1 --disable-shm=no --log-target=file:$L/pulse.log 2>/dev/null &
+pulseaudio -n -F /etc/pulse/nixbox.pa --daemonize=no --exit-idle-time=-1 --disable-shm=yes --log-target=newfile:$L/pulse.log 2>/dev/null &
 # The app turns the microphone on only while a program records
 { sleep 2; on=0; while read -r _; do n=0; pactl list short source-outputs | grep -q . && n=1; [ $n = $on ] || { on=$n; echo -n $n; }; done < <(echo; exec pactl subscribe 2>/dev/null | grep --line-buffered source-output); } > /run/nixbox/mic-wanted &
-while :; do
-    Xorg :0 -config nixbox.conf -seat nixbox -logfile $L/Xorg.log -noreset -nolisten tcp -ac -dpi ${NIXBOX_DPI:-160} >$L/xorg.out 2>&1 &
+fails=0   # three quick ends in a row and it stops, rather than load the phone
+while [ $fails -lt 3 ]; do
+    began=$SECONDS
+    /usr/lib/Xorg :0 -config nixbox.conf -seat nixbox -logfile $L/Xorg.log -noreset -nolisten tcp -ac -dpi ${NIXBOX_DPI:-160} >$L/xorg.out 2>&1 &
     x=$!
     for i in {1..100}; do [ -S /tmp/.X11-unix/X0 ] && break; sleep 0.05; done
-    XDG_CURRENT_DESKTOP=Aurora XDG_SESSION_TYPE=x11 aurora-wm-session >$L/wm.log 2>&1 &
-    wait $x; sleep 1
+    XDG_CURRENT_DESKTOP=Aurora XDG_SESSION_TYPE=x11 setsid aurora-wm-session >$L/wm.log 2>&1 &
+    w=$!; wait $x; kill -- -$w 2>/dev/null
+    if [ $((SECONDS - began)) -lt 10 ]; then fails=$((fails + 1)); else fails=0; fi; sleep 1
 done
+echo "The desktop ended three times within seconds; see $L/Xorg.log and xorg.out"

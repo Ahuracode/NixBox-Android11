@@ -219,8 +219,9 @@ static long low_port(int fd, const u8 *g, int len, long r) {   // apps cannot ha
     u8 b[28]; memcpy(b, g, len); port += 8000; b[2] = port >> 8; b[3] = port;
     return SC(__NR_bind, fd, b, len);
 }
+static int keepcaps;   // set by a root process that will give up its user but not yet its rights (setpriv, capsh)
 static long setids(int r, int e, int s, long a, long b, long c) {
-    u32 *id = S.id; int root = id[EUID] == 0; long v[3] = { a, b, c }; int at[3] = { r, e, s };
+    u32 *id = S.id; int root = id[EUID] == 0 || keepcaps; long v[3] = { a, b, c }; int at[3] = { r, e, s };
     for (int i = 0; i < 3; i++) if ((int)v[i] != -1 && !root && v[i] != id[r] && v[i] != id[e] && v[i] != id[s]) return -EPERM;
     for (int i = 0; i < 3; i++) if ((int)v[i] != -1) id[at[i]] = v[i];
     write_ids(); return 0;
@@ -346,7 +347,7 @@ static long call(struct ucontext *uc, int nr, long *a) {
     case __NR_setresgid: for (int i = 0; i < 3; i++) if ((int)a[i] != -1) S.id[RGID + i] = a[i]; write_ids(); return 0;
     case __NR_setfsuid: return S.id[EUID]; case __NR_setfsgid: return S.id[EGID];
     case __NR_getgroups: { u32 g[2] = { S.id[EGID], 998 }; int n = S.id[EUID] ? 2 : 1; if (a[0] == 0) return n; if (a[0] < n) return -EINVAL; memcpy((void *)a[1], g, n * 4); return n; }
-    case __NR_setgroups: return S.id[EUID] ? -EPERM : 0;
+    case __NR_setgroups: return S.id[EUID] && !keepcaps ? -EPERM : 0;
     case __NR_capget: {
         struct __user_cap_header_struct *hd = (void *)a[0]; struct __user_cap_data_struct *c = (void *)a[1]; int n = hd->version == _LINUX_CAPABILITY_VERSION_1 ? 1 : 2;
         if (hd->version != _LINUX_CAPABILITY_VERSION_1 && hd->version != _LINUX_CAPABILITY_VERSION_2 && hd->version != _LINUX_CAPABILITY_VERSION_3) { hd->version = _LINUX_CAPABILITY_VERSION_3; return c ? -EINVAL : 0; }
@@ -354,6 +355,7 @@ static long call(struct ucontext *uc, int nr, long *a) {
     }
     case __NR_capset: return 0;
     case __NR_prctl:
+        if (a[0] == PR_SET_KEEPCAPS || (a[0] == PR_SET_SECUREBITS && a[1] & 16)) keepcaps = a[1] && !S.id[EUID];
         switch (a[0]) { case PR_SET_NO_NEW_PRIVS: case PR_SET_DUMPABLE: case PR_CAPBSET_DROP: case PR_SET_KEEPCAPS: case PR_SET_SECUREBITS: case PR_CAP_AMBIENT: return 0;
         case PR_GET_NO_NEW_PRIVS: case PR_GET_SECCOMP: case PR_GET_KEEPCAPS: case PR_GET_SECUREBITS: return 0; case PR_CAPBSET_READ: return a[1] <= 40 ? 1 : -EINVAL; }
         return -EINVAL;                                     // a second filter would also judge this code
