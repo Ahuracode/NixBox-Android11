@@ -103,6 +103,29 @@ const char *behind(char *out, const char *host) {
     if (strlen(r) > PATHLEN - 300) return 0; put(put(put(out, S.root), USER_PKG), r); return out;
 }
 
+// Lists of directories that are in both places: after the last name of the system's comes what only the user's has.
+// Remembers for each descriptor how far it got; a list that starts again always has names of the system first, and that resets it.
+static s64 list_at[4096];
+static long list_dir(int fd, char *to, u64 size) {
+    long r = SC(__NR_getdents64, fd, to, size);
+    if (r < 0 || fd < 0 || fd >= 4096) return r;
+    if (r > 0) { if (list_at[fd]) list_at[fd] = 0; return r; }
+    char h[PATHLEN], c[PATHLEN]; int n = fd_path(fd, h, sizeof h);
+    if (n < 0 || !behind(c, h)) return 0;
+    long d = SC(__NR_openat, AT_FDCWD, c, O_RDONLY | O_DIRECTORY | O_CLOEXEC); if (d < 0) return 0;
+    if (list_at[fd]) SC(__NR_lseek, d, list_at[fd], 0);
+    while ((r = SC(__NR_getdents64, d, to, size)) > 0) {
+        long k = 0;
+        for (long o = 0; o < r;) {
+            u16 len = *(u16 *)(to + o + 16); const char *name = to + o + 19; list_at[fd] = *(s64 *)(to + o + 8);
+            if (!streq(name, ".") && !streq(name, "..") && SC(__NR_faccessat, fd, name, 0) == -ENOENT) { if (k != o) memmove(to + k, to + o, len); k += len; }
+            o += len;
+        }
+        if (k) { r = k; break; }
+    }
+    SC(__NR_close, d); return r < 0 ? 0 : r;
+}
+
 // ---- Who owns what ----
 
 // Everything belongs to the app's user. Programs are told an owner that fits the place.
@@ -390,6 +413,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
     case __NR_uname: { struct new_utsname *u = (void *)a[0]; r = SC(nr, u); if (!r) { put(u->nodename, "nixbox"); put(u->release, NIX_RELEASE); put(u->version, "#1 SMP PREEMPT NixBox"); put(u->domainname, "(none)"); } return r; }
     case __NR_sethostname: case __NR_setdomainname: return S.id[EUID] ? -EPERM : 0;
     case __NR_mount: case __NR_umount2: case __NR_pivot_root: case __NR_unshare: case __NR_setns: return -EPERM;
+    case __NR_getdents64: return list_dir(a[0], (char *)a[1], a[2]);
     case __NR_close_range: {
         u32 lo = a[0], hi = a[1]; if (lo > hi) return -EINVAL; if (a[2] & ~4) return -EINVAL;
         long df = SC(__NR_openat, AT_FDCWD, "/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC); if (df < 0) return df;
@@ -514,7 +538,7 @@ static const u16 always[] = {
     __NR_chroot, __NR_execve, __NR_execveat, __NR_getuid, __NR_geteuid, __NR_getgid, __NR_getegid, __NR_getresuid, __NR_getresgid, __NR_setuid, __NR_setreuid, __NR_setresuid,
     __NR_setgid, __NR_setregid, __NR_setresgid, __NR_setfsuid, __NR_setfsgid, __NR_getgroups, __NR_setgroups, __NR_capget, __NR_capset, __NR_seccomp, __NR_uname, __NR_sethostname, __NR_setdomainname,
     __NR_mount, __NR_umount2, __NR_pivot_root, __NR_unshare, __NR_setns, __NR_rt_sigprocmask, __NR_rt_sigaction, __NR_rt_sigsuspend, __NR_bind, __NR_connect, __NR_sendmsg, __NR_getsockname, __NR_getpeername,
-    __NR_shmget, __NR_shmat, __NR_shmdt, __NR_shmctl, __NR_epoll_pwait2,
+    __NR_shmget, __NR_shmat, __NR_shmdt, __NR_shmctl, __NR_epoll_pwait2, __NR_getdents64,
 };
 // calls that are only special when an argument is not zero, or has one value
 static const struct { u16 nr; u8 arg; } nonzero[] = { { __NR_ppoll, 3 }, { __NR_pselect6, 5 }, { __NR_epoll_pwait, 4 }, { __NR_sendto, 4 } };

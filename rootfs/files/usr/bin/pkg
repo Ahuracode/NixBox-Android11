@@ -22,7 +22,10 @@ prepare() {
 pac() { LD_PRELOAD=/usr/lib/nixbox/libpkgroot.so pacman -r "$R" -b "$DB" --cachedir "$R/var/cache/pacman/pkg" --config /etc/pacman.conf --gpgdir /etc/pacman.d/gnupg --logfile "$R/pacman.log" "$@"; }
 # Lists of what is there are made for each tree; the hooks of pacman only see the system's
 lists() {
-    local s=$R/usr/share d
+    local s=$R/usr/share d l t
+    # links to files that came with the system lead nowhere from in here
+    find $R/usr $R/etc $R/opt -xtype l 2>/dev/null | while read -r l; do t=$(readlink "$l"); d=${l#"$R"}
+        case $t in /*) ;; *) t=$(realpath -ms "${d%/*}/$t"); [ ! -e "$t" ] || ln -sfn "$t" "$l";; esac; done
     [ ! -d $s/mime/packages ] || update-mime-database $s/mime
     [ ! -d $s/applications ] || update-desktop-database -q $s/applications
     [ ! -d $s/glib-2.0/schemas ] || glib-compile-schemas $s/glib-2.0/schemas

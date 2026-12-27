@@ -13,6 +13,8 @@ edit '/^ +\.(KHR_display|KHR_get_display_properties2|EXT_acquire_drm_display|EXT
 # EGL looks the GPU up among the DRM devices, where it is not; there is only this one.
 edit 's/^   if \(screen->fd != -1\)$/   if (0)/' "$W/dl/mesa/src/gallium/frontends/dri/kopper.c"
 edit 's/dri2_setup_device\(disp, disp->Options.ForceSoftware \|\| force_zink\)/dri2_setup_device(disp, disp->Options.ForceSoftware || disp->Options.Zink)/' "$W/dl/mesa/src/egl/drivers/dri2/platform_x11.c"
+# Other drivers make X wait until a picture is drawn; KGSL does not, and X would show what was in it before (flicker). Wait before giving it to X.
+edit '/^x11_needs_wait_for_fences\(const/,/^}/s/^   if \(wsi_conn->is_xwayland\) \{$/   if (1) return true;\n   if (wsi_conn->is_xwayland) {/' "$W/dl/mesa/src/vulkan/wsi/wsi_common_x11.c"
 # KGSL has no semaphores that two devices can share. Chromium needs them for WebGPU, or it draws that on the CPU.
 grep -q kgsl_shared_sync "$W/dl/mesa/src/freedreno/vulkan/tu_knl_kgsl.cc" || patch -d "$W/dl/mesa" -p1 < "$(dirname "$0")/mesa-semaphores.patch"
 docker run --rm --platform linux/arm64 -v "$W/dl/mesa:/src:ro" -v "$W/build/mesa:/b" -v "$W/out/mesa:/out" -v "$W/pkgcache:/var/cache/pacman/pkg" nixbox-builder bash -ec '
