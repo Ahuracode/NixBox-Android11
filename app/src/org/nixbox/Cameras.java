@@ -52,5 +52,5 @@ final class Cameras implements Runnable {
         return best != null && best.getWidth() <= 2560 ? best : big;
     }
     /** Up to 30 pictures a second, and in the dark about 15, not the 7 a photo app would go down to. */
-    private static Range<Integer> rate(CameraCharacteristics x) { Range<Integer> b = null; for (Range<Integer> r : x.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)) if (r.getUpper() == 30 && (b == null || Math.abs(r.getLower() - 15) < Math.abs(b.getLower() - 15))) b = r; return b; }
+    private static Range<Integer> rate(CameraCharacteristics x) { Range<Integer> b = null; for (Range<Integer> r : x.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)) if (r.getLower() >= 15 && r.getLower() <= 20 && r.getUpper() <= 30 && (b == null || r.getUpper() > b.getUpper() || r.getUpper().equals(b.getUpper()) && r.getLower() < b.getLower())) b = r; return b; }
 }
