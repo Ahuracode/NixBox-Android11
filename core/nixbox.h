@@ -22,5 +22,6 @@ void write_ids(void);
 long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags);
 // Host path of a guest path. Returns out, or the path itself when it is good as it is. *dirfd is changed when needed.
 const char *host_path(char *out, int *dirfd, const char *path);
+const char *behind(char *out, const char *host);
 int strip_root(char *path, int len);   // host path to guest path, in place; the new length
 long sysv(int nr, const long *a);

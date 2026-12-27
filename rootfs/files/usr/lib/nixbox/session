@@ -1,0 +1,13 @@
+#!/bin/bash
+# The desktop of the user: X, sound and the window manager.
+. /etc/profile.d/nixbox.sh; L=/var/log/nixbox; cd ~
+for f in speaker mic; do [ -p /run/nixbox/$f ] || mkfifo /run/nixbox/$f; done
+dbus-daemon --session --address=$DBUS_SESSION_BUS_ADDRESS --fork --nopidfile 2>$L/dbus.log
+pulseaudio --daemonize=no --exit-idle-time=-1 --disable-shm=no --log-target=file:$L/pulse.log 2>/dev/null &
+while :; do
+    Xorg :0 -config nixbox.conf -seat nixbox -logfile $L/Xorg.log -noreset -nolisten tcp -ac -dpi ${NIXBOX_DPI:-160} >$L/xorg.out 2>&1 &
+    x=$!
+    for i in {1..100}; do [ -S /tmp/.X11-unix/X0 ] && break; sleep 0.05; done
+    XDG_CURRENT_DESKTOP=Aurora XDG_SESSION_TYPE=x11 aurora-wm-session >$L/wm.log 2>&1 &
+    wait $x; sleep 1
+done

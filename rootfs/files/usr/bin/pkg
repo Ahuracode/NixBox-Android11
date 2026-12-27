@@ -1,0 +1,35 @@
+#!/bin/bash
+# Installs Arch Linux packages into the home directory, without root. NixBox shows what is in ~/.local/pkg
+# at its usual place (/usr, /etc, /opt) to all programs, so nothing has to be set up for them.
+R=$HOME/.local/pkg DB=$R/var/lib/pacman SYS=/var/lib/pacman
+usage() { cat <<U
+pkg i NAME...    install (also: pkg a, pkg add)
+pkg f TEXT       find packages
+pkg rm NAME...   remove
+pkg ls           list what you installed
+pkg up           upgrade what you installed
+U
+}
+prepare() {
+    mkdir -p "$R"/{usr,etc,var/cache/pacman/pkg} "$DB"/{sync,local}
+    # pacman has to know the system's packages, or it would install them a second time
+    if [ ! -e "$DB/.system" ] || [ "$SYS/local" -nt "$DB/.system" ]; then
+        for d in "$SYS"/local/*/; do n=${d%/}; n=${n##*/}; [ -e "$DB/local/$n" ] || cp -r "$d" "$DB/local/$n"; done
+        cp "$SYS/local/ALPM_DB_VERSION" "$DB/local/"; ls "$SYS/local" > "$DB/.system"
+    fi
+}
+pac() { LD_PRELOAD=/usr/lib/nixbox/libpkgroot.so pacman -r "$R" -b "$DB" --cachedir "$R/var/cache/pacman/pkg" --config /etc/pacman.conf --gpgdir /etc/pacman.d/gnupg --logfile "$R/pacman.log" "$@"; }
+fresh() { [ -n "$(find "$DB/sync" -name '*.db' -mmin -1440 2>/dev/null)" ] || pac -Sy; }
+mine() { ls "$DB/local" | grep -vxFf "$DB/.system" | sed 's/-[^-]*-[^-]*$//'; }
+c=$1; shift 2>/dev/null
+case $c in
+i|a|add|install) [ $# -gt 0 ] || { usage; exit 1; }; prepare; fresh; pac -S --needed --noconfirm "$@"; r=$?; rm -f "$R"/var/cache/pacman/pkg/*; exit $r;;
+f|find|search) prepare; fresh; pac -Ss "$@";;
+rm|remove) prepare; for p; do mine | grep -qx -- "$p" || { echo "pkg: $p is not one of yours (see: pkg ls)" >&2; exit 1; }; done
+    pac -R --noconfirm "$@"; r=$?
+    # and what only they needed
+    while o=$(comm -12 <(pac -Qqdt | sort) <(mine | sort)) && [ -n "$o" ]; do pac -R --noconfirm $o || break; done; exit $r;;
+ls|list) prepare; mine;;
+up|upgrade) prepare; pac -Sy; m=$(mine); [ -z "$m" ] || pac -S --needed --noconfirm $m;;
+*) usage;;
+esac

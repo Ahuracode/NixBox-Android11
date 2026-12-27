@@ -1,0 +1,11 @@
+#!/bin/bash
+# Starts the system; the app runs it as root. It stays until the app ends it.
+export PATH=/usr/local/bin:/usr/bin HOME=/root LANG=C.UTF-8; unset LD_PRELOAD ANDROID_DATA ANDROID_ROOT TMPDIR
+L=/var/log/nixbox; mkdir -p $L /run/{user/1000,nixbox,dbus} /tmp/.X11-unix /tmp/.ICE-unix /dev/shm
+rm -rf /tmp/.X0-lock /tmp/.X11-unix/* /run/user/1000/* /run/dbus/* /run/sshd.pid /dev/shm/.sysv-* /dev/shm/pulse-*
+chmod 700 /run/user/1000; chmod 1777 /tmp /tmp/.X11-unix /dev/shm; echo $$ > /run/nixbox/init.pid
+[ -e /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+[ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
+/usr/bin/sshd -E $L/sshd.log
+[ -z "$NIXBOX_NO_DESKTOP" ] && exec setpriv --reuid 1000 --regid 1000 --clear-groups env HOME=/home/nixbox USER=nixbox LOGNAME=nixbox SHELL=/bin/bash /usr/lib/nixbox/session
+exec sleep infinity

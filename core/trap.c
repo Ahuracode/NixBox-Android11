@@ -22,6 +22,7 @@ extern char text_start[], text_end[];
 
 // ---- Paths ----
 
+#define USER_PKG "/home/nixbox/.local/pkg"
 int strip_root(char *p, int len) {
     int n = 0; const char *r;
     p[len] = 0;
@@ -29,6 +30,7 @@ int strip_root(char *p, int len) {
     else if ((r = inside(p, "/storage/emulated/0"))) { // seen as /android/storage
         int rest = len - 19; memmove(p + 16, p + 19, rest + 1); memcpy(p, "/android/storage", 16); return 16 + rest; }
     else return len;
+    const char *u = inside(p + n, USER_PKG); if (u && *u) n = u - p;
     len -= n; if (!len) { p[0] = '/'; p[1] = 0; return 1; }
     memmove(p, p + n, len + 1); return len;
 }
@@ -92,6 +94,15 @@ const char *host_path(char *out, int *dirfd, const char *path) {
     return out;
 }
 
+// What the user installed with pkg is in ~/.local/pkg and appears at its usual place, behind the system's own files.
+// Called when host was not found; the path to try instead, or null.
+const char *behind(char *out, const char *host) {
+    const char *r = inside(host, S.root); if (!r) r = inside(host, S.real); if (!r) return 0;
+    if (after(r, "/lib/") || after(r, "/bin/")) { if (strlen(r) > PATHLEN - 300) return 0; put(put(put(put(out, S.root), USER_PKG), "/usr"), r); return out; }
+    if (!after(r, "/usr/") && !after(r, "/etc/") && !after(r, "/opt/")) return 0;
+    if (strlen(r) > PATHLEN - 300) return 0; put(put(put(out, S.root), USER_PKG), r); return out;
+}
+
 // ---- Who owns what ----
 
 // Everything belongs to the app's user. Programs are told an owner that fits the place.
@@ -119,7 +130,7 @@ static void put_state(char *b, const char *guest_exe, const char *host, const u3
 
 long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags) {
     int first = S.exe[0] == 1;
-    char buf[PATHLEN]; char head[256]; char interp[256], arg[128]; const char *host; long fd; u32 id[IDS]; struct stat st;
+    char buf[PATHLEN], over[PATHLEN]; char head[256]; char interp[256], arg[128]; const char *host; long fd; u32 id[IDS]; struct stat st;
     int argc = 0, envc = 0; if (argv) while (argv[argc]) argc++; if (envp) while (envp[envc]) envc++;
     // at most two more arguments for each script on the way to an interpreter
     long bytes = (argc + 12 + envc + 2) * 8, big = 0; char **av;
@@ -133,7 +144,9 @@ long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags) {
     for (;;) {
         int d = dirfd; host = host_path(buf, &d, cur); r = -ENAMETOOLONG; if (!host) goto fail;
         if ((flags & AT_EMPTY_PATH) && !*cur) { putnum(put(buf, "/proc/self/fd/"), dirfd); host = buf; d = AT_FDCWD; }
-        fd = SC(__NR_openat, d, host, O_RDONLY | O_CLOEXEC); if (fd < 0) { r = fd; goto fail; }
+        fd = SC(__NR_openat, d, host, O_RDONLY | O_CLOEXEC);
+        if (fd == -ENOENT && behind(over, host)) fd = SC(__NR_openat, AT_FDCWD, over, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) { r = fd; goto fail; }
         r = SC(__NR_fstat, fd, &st); long n = SC(__NR_pread64, fd, head, sizeof head - 1, 0);
         r = -EACCES; if ((st.st_mode & S_IFMT) != S_IFREG || !(st.st_mode & 0111)) { SC(__NR_close, fd); goto fail; }
         if (n > 4 && head[0] == '#' && head[1] == '!' && script < 3) {
@@ -227,6 +240,7 @@ static long call(struct ucontext *uc, int nr, long *a) {
         if (nr == __NR_openat2) { const struct open_how *w = (void *)a[2]; fl = w->flags; mode = w->mode; }
         if (!(h = host_path(b, &d, (char *)a[1]))) return -ENAMETOOLONG;
         r = SC(__NR_openat, d, h, fl, mode);
+        if (r == -ENOENT && !(fl & O_CREAT)) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_openat, AT_FDCWD, c, fl, mode); return r; }
         if (r == -EACCES) {
             if (h[0] == '/' && (after(h, "/proc/") || after(h, "/sys/"))) {   // what Android hides has a stand-in
                 char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); long q = SC(__NR_openat, AT_FDCWD, c, fl & ~O_CREAT, 0); return q >= 0 ? q : r;
@@ -243,6 +257,7 @@ static long call(struct ucontext *uc, int nr, long *a) {
         if (nr == __NR_fstat) { st = (void *)a[1]; r = SC(__NR_fstat, d, st); h = ""; }
         else { if (a[1] && !(h = host_path(b, &d, (char *)a[1]))) return -ENAMETOOLONG; if (!a[1]) h = ""; st = (void *)a[2];
             r = SC(__NR_newfstatat, d, h, st, a[3]);
+            if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_newfstatat, AT_FDCWD, c, st, a[3]); }
             if (r == -EACCES && after(h, "/proc/")) { char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); r = SC(__NR_newfstatat, AT_FDCWD, c, st, a[3]); } }
         if (r == 0 && foreign(st->st_uid)) st->st_uid = st->st_gid = (st->st_mode & S_IFMT) == S_IFSOCK && !*h ? S.id[EUID] : owner_at(d, h);
         return r;
@@ -250,6 +265,7 @@ static long call(struct ucontext *uc, int nr, long *a) {
     case __NR_statx: {
         struct statx *st = (void *)a[4]; if (a[1] && !(h = host_path(b, &d, (char *)a[1]))) return -ENAMETOOLONG; if (!a[1]) h = "";
         r = SC(__NR_statx, d, h, a[2], a[3], st);
+        if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_statx, AT_FDCWD, c, a[2], a[3], st); }
         if (r == 0 && foreign(st->stx_uid)) st->stx_uid = st->stx_gid = owner_at(d, h);
         return r;
     }
@@ -258,13 +274,16 @@ static long call(struct ucontext *uc, int nr, long *a) {
         if (nr == __NR_faccessat2 && (a[3] & AT_EMPTY_PATH) && !*h) return 0;
         if (nr == __NR_faccessat2 && (a[3] & AT_SYMLINK_NOFOLLOW)) { struct stat st; return SC(__NR_newfstatat, d, h, &st, AT_SYMLINK_NOFOLLOW); }
         r = SC(__NR_faccessat, d, h, a[2]);
+        if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_faccessat, AT_FDCWD, c, a[2]); }
         if (r == -EACCES && !S.id[EUID] && !(a[2] & 1)) r = SC(__NR_faccessat, d, h, 0);
         return r;
     case __NR_readlinkat: {
         h = a[1] ? host_path(b, &d, (char *)a[1]) : ""; if (!h) return -ENAMETOOLONG;
         const char *g = (char *)a[1], *q = g ? after(g, "/proc/") : 0;
         if (q && h == b) { const char *z = S.exe; int n = strlen(z); if (n > a[3]) n = a[3]; memcpy((void *)a[2], z, n); return n; }
-        char t[PATHLEN]; r = SC(__NR_readlinkat, d, h, t, PATHLEN - 1); if (r < 0) return r;
+        char t[PATHLEN]; r = SC(__NR_readlinkat, d, h, t, PATHLEN - 1);
+        if (r == -ENOENT && h != t) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_readlinkat, AT_FDCWD, c, t, PATHLEN - 1); }
+        if (r < 0) return r;
         t[r] = 0;
         if (q && r > 0 && streq(t, S.loader)) {      // another process' program
             const char *z = q; u64 pid = getnum(&z); char p[40], e[1200]; put(putnum(put(p, "/proc/"), pid), "/environ");
@@ -307,7 +326,9 @@ static long call(struct ucontext *uc, int nr, long *a) {
     case __NR_inotify_add_watch: d = AT_FDCWD; if (!(h = host_path(b, &d, (char *)a[1]))) return -ENAMETOOLONG; return SC(nr, a[0], h, a[2]);
     case __NR_truncate: case __NR_statfs: case __NR_chdir: case __NR_setxattr: case __NR_lsetxattr: case __NR_getxattr: case __NR_lgetxattr:
     case __NR_listxattr: case __NR_llistxattr: case __NR_removexattr: case __NR_lremovexattr:
-        d = AT_FDCWD; if (!(h = host_path(b, &d, (char *)a[0]))) return -ENAMETOOLONG; return SC(nr, h, a[1], a[2], a[3], a[4]);
+        d = AT_FDCWD; if (!(h = host_path(b, &d, (char *)a[0]))) return -ENAMETOOLONG; r = SC(nr, h, a[1], a[2], a[3], a[4]);
+        if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(nr, c, a[1], a[2], a[3], a[4]); }
+        return r;
     case __NR_chroot: return S.id[EUID] ? -EPERM : 0;      // sshd shuts itself in an empty directory
     case __NR_execve: return do_exec(AT_FDCWD, (char *)a[0], (char **)a[1], (char **)a[2], 0);
     case __NR_execveat: return do_exec(a[0], (char *)a[1], (char **)a[2], (char **)a[3], a[4]);
