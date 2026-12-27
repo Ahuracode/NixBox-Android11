@@ -243,6 +243,13 @@ struct later { long nr, a[6]; int open, close; u64 mask, set[2]; struct msghdr_ 
 #define LATER 880
 _Static_assert(sizeof(struct later) <= LATER && LATER % 16 == 0, "LATER");
 static long later(struct later *l, int open, int nr, long a, long b, long c, long d, long e, long f) { l->nr = nr; l->open = open; l->a[0] = a; l->a[1] = b; l->a[2] = c; l->a[3] = d; l->a[4] = e; l->a[5] = f; return 0; }
+// Android forbids opening a memory file again through /proc/self/fd, which programs do to hand out a read-only one: this gives the same
+// file, though writable. Without it they fall back to files on the disk, or fail.
+static long memory_file(const char *h, long fl) {
+    const char *r = after(h, "/proc/"), *q; if (!r) return -EACCES; if ((q = after(r, "self"))) r = q; else { long n = 0; while (*r >= '0' && *r <= '9') n = n * 10 + *r++ - '0'; if (n != SC(__NR_getpid)) return -EACCES; }
+    if (!(r = after(r, "/fd/")) || !*r) return -EACCES; int fd = 0; for (; *r; r++) { if (*r < '0' || *r > '9' || fd > 1 << 20) return -EACCES; fd = fd * 10 + *r - '0'; }
+    char c[64]; long n = SC(__NR_readlinkat, AT_FDCWD, h, c, sizeof c - 1); if (n < 0) return -EACCES; c[n] = 0; return after(c, "/memfd:") ? SC(__NR_fcntl, fd, fl & O_CLOEXEC ? F_DUPFD_CLOEXEC : F_DUPFD, 0) : -EACCES;
+}
 static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
     char b[PATHLEN]; int d = (int)a[0]; const char *h; long r;
     switch (nr) {
@@ -254,6 +261,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         r = SC(__NR_openat, d, h, fl, mode);
         if (r == -ENOENT && !(fl & O_CREAT) && !after(h, "/sys/")) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_openat, AT_FDCWD, c, fl, mode); return r; }
         if (r == -EACCES || r == -ENOENT && after(h, "/sys/")) {
+            if (r == -EACCES && (r = memory_file(h, fl)) >= 0) return r;
             if (h[0] == '/' && (after(h, "/proc/") || after(h, "/sys/"))) {   // what Android hides has a stand-in
                 char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); long q = SC(__NR_openat, AT_FDCWD, c, fl & ~O_CREAT, 0); return q >= 0 ? q : r;
             }

@@ -1,0 +1,23 @@
+<!doctype html><meta charset=utf-8><title>starting</title><style>/* nobody's face in screenshots */video{filter:brightness(0)}body{font:28px sans-serif;margin:20px}canvas,video{width:45%;height:320px;background:#ccc}</style>
+<h2>NixBox browser test</h2><video id=v autoplay muted playsinline></video> <canvas id=g width=960 height=640></canvas><pre id=o></pre>
+<script>
+const R={},say=(k,x)=>{R[k]=x;o.textContent=Object.entries(R).map(e=>e.join(': ')).join('\n');document.title='R '+Object.entries(R).map(e=>e.join('=')).join('; ')},wait=t=>new Promise(r=>setTimeout(r,t));
+addEventListener('touchstart',e=>say('touch',e.touches.length+' at '+Math.round(e.touches[0].clientX)+','+Math.round(e.touches[0].clientY)));
+const gl=g.getContext('webgl2');
+if(gl){const x=gl.getExtension('WEBGL_debug_renderer_info');say('webgl',gl.getParameter(x?x.UNMASKED_RENDERER_WEBGL:gl.RENDERER));
+ const sh=(t,s)=>{const q=gl.createShader(t);gl.shaderSource(q,s);gl.compileShader(q);return q},p=gl.createProgram();
+ gl.attachShader(p,sh(gl.VERTEX_SHADER,'#version 300 es\nvoid main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.;gl_Position=vec4(p,0,1);}'));
+ gl.attachShader(p,sh(gl.FRAGMENT_SHADER,'#version 300 es\nprecision highp float;uniform float t;out vec4 c;void main(){vec2 z=(gl_FragCoord.xy/320.-vec2(1.5,1.)),k=vec2(sin(t)*.4-.4,cos(t)*.6);float n=0.;for(int i=0;i<60;i++){z=vec2(z.x*z.x-z.y*z.y,2.*z.x*z.y)+k;if(dot(z,z)>4.)break;n++;}c=vec4(n/60.,n/30.,.4,1);}'));
+ gl.linkProgram(p);gl.useProgram(p);let n=0,t0=0;const T=gl.getUniformLocation(p,'t'),f=t=>{if(!t0)t0=t;gl.uniform1f(T,t/1000);gl.drawArrays(gl.TRIANGLES,0,3);if(++n%90==0)say('fps',(n*1000/(t-t0)).toFixed(1));if(n==180){n=0;t0=t}requestAnimationFrame(f)};requestAnimationFrame(f)}else say('webgl','none');
+(async()=>{ const face=new URLSearchParams(location.search).get('cam')||'Front';
+ try{await navigator.mediaDevices.getUserMedia({video:true,audio:true}).then(s=>s.getTracks().forEach(t=>t.stop()));
+  const d=await navigator.mediaDevices.enumerateDevices();say('devices',d.map(x=>x.label).join(','));const c=d.find(x=>x.kind=='videoinput'&&x.label.includes(face));
+  const s=await navigator.mediaDevices.getUserMedia({video:{deviceId:c.deviceId,width:1280,height:720},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});v.srcObject=s;await v.play();
+  let k=0;const cb=()=>{k++;v.requestVideoFrameCallback(cb)};v.requestVideoFrameCallback(cb);const t=performance.now();
+  const a=new AudioContext(),os=a.createOscillator(),an=a.createAnalyser();an.fftSize=8192;os.frequency.value=1000;os.connect(a.destination);a.createMediaStreamSource(s).connect(an);await a.resume();os.start();await wait(3000);
+  const b=new Float32Array(4096);an.getFloatFrequencyData(b);const at=f=>b[Math.round(f*8192/a.sampleRate)].toFixed(0);say('mic dB at 1000/1700 Hz',at(1000)+'/'+at(1700));os.stop();
+  say('camera',s.getVideoTracks()[0].label+' '+v.videoWidth+'x'+v.videoHeight+' '+(k*1000/(performance.now()-t)).toFixed(1)+' fps');
+ }catch(e){say('media',e.name+' '+e.message)}
+ try{const a=navigator.gpu&&await navigator.gpu.requestAdapter();say('webgpu',a?(a.info.vendor+' '+a.info.architecture+' '+a.info.description):'none')}catch(e){say('webgpu',e.message)}
+ say('done',1)})();
+</script>
