@@ -25,3 +25,6 @@ const char *host_path(char *out, int *dirfd, const char *path);
 const char *behind(char *out, const char *host);
 int strip_root(char *path, int len);   // host path to guest path, in place; the new length
 long sysv(int nr, const long *a);
+int camera_name(const char *host);      // 0 or 1, or -1 when this is not a camera
+long camera_open(int cam, long flags);
+long camera_ioctl(int fd, u32 cmd, void *arg, u64 mask);

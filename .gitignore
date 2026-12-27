@@ -2,3 +2,4 @@ build/
 *.apk
 core/shim/string.h
 core/shim/stdlib.h
+core/shim/sys/

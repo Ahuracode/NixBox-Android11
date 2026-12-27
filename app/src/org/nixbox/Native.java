@@ -8,5 +8,11 @@ final class Native {
     static native void surface(Surface s, int w, int h, int mhz);
     static native void send(int type, int a, int b, int c, int d);
     static native long frames();
+    /** Waits for a program that streams from a camera, and what it wants: 0 which camera, 1 width, 2 height. */
+    static native long camera(String path);
+    static native int cameraInfo(long s, int what);
+    static native boolean cameraLive(long s);
+    static native boolean cameraFrame(long s, java.nio.ByteBuffer y, java.nio.ByteBuffer u, java.nio.ByteBuffer v, int yLine, int cLine, int cStep, int w, int h, int turn);
+    static native void cameraEnd(long s);
     static final int TOUCH = 2, MOVE = 3, REL = 4, BUTTON = 5, SCROLL = 6, KEY = 7;
 }

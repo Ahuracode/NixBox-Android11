@@ -250,9 +250,10 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         long fl = a[2], mode = a[3];
         if (nr == __NR_openat2) { const struct open_how *w = (void *)a[2]; fl = w->flags; mode = w->mode; }
         if (!(h = host_path(b, &d, (char *)a[1]))) return -ENAMETOOLONG;
+        if ((r = camera_name(h)) >= 0) return camera_open(r, fl);
         r = SC(__NR_openat, d, h, fl, mode);
-        if (r == -ENOENT && !(fl & O_CREAT)) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_openat, AT_FDCWD, c, fl, mode); return r; }
-        if (r == -EACCES) {
+        if (r == -ENOENT && !(fl & O_CREAT) && !after(h, "/sys/")) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_openat, AT_FDCWD, c, fl, mode); return r; }
+        if (r == -EACCES || r == -ENOENT && after(h, "/sys/")) {
             if (h[0] == '/' && (after(h, "/proc/") || after(h, "/sys/"))) {   // what Android hides has a stand-in
                 char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); long q = SC(__NR_openat, AT_FDCWD, c, fl & ~O_CREAT, 0); return q >= 0 ? q : r;
             }
@@ -269,7 +270,8 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         else { if (a[1] && !(h = host_path(b, &d, (char *)a[1]))) return -ENAMETOOLONG; if (!a[1]) h = ""; st = (void *)a[2];
             r = SC(__NR_newfstatat, d, h, st, a[3]);
             if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_newfstatat, AT_FDCWD, c, st, a[3]); }
-            if (r == -EACCES && after(h, "/proc/")) { char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); r = SC(__NR_newfstatat, AT_FDCWD, c, st, a[3]); } }
+            if (r == -EACCES && after(h, "/proc/") || r < 0 && after(h, "/sys/")) { char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); r = SC(__NR_newfstatat, AT_FDCWD, c, st, a[3]); } }
+        if (r == 0 && *h && camera_name(h) >= 0) { st->st_mode = S_IFCHR | 0666; st->st_rdev = 81 << 8 | 0x40 + camera_name(h); st->st_size = 0; }
         if (r == 0 && foreign(st->st_uid)) st->st_uid = st->st_gid = (st->st_mode & S_IFMT) == S_IFSOCK && !*h ? S.id[EUID] : owner_at(d, h);
         return r;
     }
@@ -277,6 +279,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         struct statx *st = (void *)a[4]; if (a[1] && !(h = host_path(b, &d, (char *)a[1]))) return -ENAMETOOLONG; if (!a[1]) h = "";
         r = SC(__NR_statx, d, h, a[2], a[3], st);
         if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_statx, AT_FDCWD, c, a[2], a[3], st); }
+        if (r == 0 && camera_name(h) >= 0) { st->stx_mode = S_IFCHR | 0666; st->stx_rdev_major = 81; st->stx_rdev_minor = 0x40 + camera_name(h); st->stx_size = 0; }
         if (r == 0 && foreign(st->stx_uid)) st->stx_uid = st->stx_gid = owner_at(d, h);
         return r;
     }
@@ -415,6 +418,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
     case __NR_connect: { int t, n = sock_addr(&l->u, (void *)a[1], a[2], &t); if (n < 0) return n; l->close = t; return later(l, 1, nr, a[0], n ? (long)&l->u : a[1], n ? n : a[2], 0, 0, 0); }
     case __NR_socket: return a[0] == 16 && a[2] == 9 ? -EPROTONOSUPPORT : SC(nr, a[0], a[1], a[2]);   // audit: say there is none, "forbidden" stops PAM
     case __NR_ioctl: {                                      // Android refuses the newer way to ask for terminal settings
+        if ((a[1] & 0xff00) == 0x5600) return camera_ioctl(a[0], a[1], (void *)a[2], uc->uc_sigmask.sig[0]);
         r = SC(nr, a[0], a[1], a[2]); if (r != -EACCES) return r; if (a[1] == 0x5401) return -ENOTTY;
         u32 *g = (void *)a[2], t[9]; static const int set[] = { 0x5402, 0x5403, 0x5404 };
         if ((u32)a[1] == 0x802c542a) { r = SC(nr, a[0], 0x5401, t); if (r) return r == -EACCES ? -ENOTTY : r; memcpy(g, t, 36); g[9] = g[10] = 38400; return 0; }
@@ -518,7 +522,8 @@ void install_filter(void) {
     JP(BPF_JEQ, __NR_kill, 0, 2); LD(ARG(0)); JP(BPF_JEQ, -1, 0, 0); f[n - 1].jt = 2;
     JP(BPF_JEQ, __NR_socket, 0, 2); LD(ARG(2)); JP(BPF_JEQ, 9, 0, 0); f[n - 1].jt = 2;
     static const u32 ttys[] = { 0x5401, 0x802c542a, 0x402c542b, 0x402c542c, 0x402c542d }; int io = n, tc = 5;
-    JP(BPF_JEQ, __NR_ioctl, 0, tc + 1); LD(ARG(1)); for (int i = 0; i < tc; i++) JP(BPF_JEQ, ttys[i], 0, 0);
+    JP(BPF_JEQ, __NR_ioctl, 0, tc + 3); LD(ARG(1)); for (int i = 0; i < tc; i++) JP(BPF_JEQ, ttys[i], 0, 0);
+    ST(BPF_ALU | BPF_AND | BPF_K, 0xff00); JP(BPF_JEQ, 0x5600 /* 'V': cameras */, 0, 0);
     JP(BPF_JEQ, __NR_prctl, 1, 0); ST(BPF_RET | BPF_K, SECCOMP_RET_ALLOW); LD(ARG(0));
     int pfirst = n, pc = sizeof prctls; for (int i = 0; i < pc; i++) JP(BPF_JEQ, prctls[i], 0, 0);
     int allow = n; ST(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
@@ -539,7 +544,8 @@ void install_filter(void) {
         f[at + 4].jt = allow - (at + 4) - 1; f[at + 4].jf = 0;  // both zero: allow
     }
     for (int i = 0; i < 3; i++, at += 3) { f[at].jt = 0; f[at].jf = 2; f[at + 2].jt = check - (at + 2) - 1; f[at + 2].jf = allow - (at + 2) - 1; }
-    for (int i = 0; i < tc; i++) { int k = io + 2 + i; f[k].jt = check - k - 1; if (i == tc - 1) f[k].jf = allow - k - 1; }
+    for (int i = 0; i < tc; i++) { int k = io + 2 + i; f[k].jt = check - k - 1; }
+    { int k = io + 3 + tc; f[k].jt = check - k - 1; f[k].jf = allow - k - 1; } if (check - first > 255) die("filter too long", check);
     struct sock_fprog prog = { n, f };
     long r = SC(__NR_prctl, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); if (r) die("no_new_privs", r);
     r = SC(__NR_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog); if (r) die("seccomp", r);
