@@ -10,5 +10,5 @@ docker run --rm --platform linux/arm64 --privileged -v "$W/rootfs:/new" -v "$W/p
   want=$(grep -v "^#" /in/packages.txt | tr " " "\n" | grep .)
   $P -S --needed $want
   $P -D --asdeps $($P -Qqe) >/dev/null; $P -D --asexplicit $want >/dev/null
-  while o=$($P -Qqdt) && [ -n "$o" ]; do $P -Rns $o; done
+  while o=$($P -Qqdtt) && [ -n "$o" ]; do $P -Rns $o; done
   umount /new/dev /new/proc'

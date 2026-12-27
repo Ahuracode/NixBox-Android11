@@ -1,5 +1,5 @@
 // Lets pacman install into the user's home without root: it only asks whether it is root, and sets owners.
-#include <sys/types.h>
+typedef unsigned uid_t, gid_t;
 uid_t geteuid(void) { return 0; }
 uid_t getuid(void) { return 0; }
 int chown(const char *p, uid_t u, gid_t g) { return 0; }

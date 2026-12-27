@@ -6,6 +6,7 @@ sudo rm -rf "$O"; sudo cp -a --reflink=auto "$W/rootfs" "$O"
 sudo cp -r --no-preserve=ownership "$HERE/files/." "$O/"
 [ -e "$W/out/mesa/usr/lib/nixbox/mesa-ours" ] && sudo rm -f "$O"/usr/lib/libgallium-*.so && sudo cp -a "$W/out/mesa/." "$O/"
 [ -d "$W/out/xdriver" ] && sudo cp -a "$W/out/xdriver/." "$O/"
+clang-15 --target=aarch64-linux-gnu -fuse-ld=lld -shared -fPIC -Os -s -nostdlib -Wno-incompatible-library-redeclaration -o "$W/out/libpkgroot.so" "$HERE/src/pkgroot.c"
 sudo install -m755 "$W/out/libpkgroot.so" "$O/usr/lib/nixbox/"
 T=$(mktemp -d); tar xzf "$W/dl/aurora-wm-v0.6.6-linux-aarch64.tar.gz" -C "$T" --strip-components=1; sudo cp -r "$T" "$O/tmp/aurora"; rm -rf "$T"
 docker run --rm --platform linux/arm64 -v "$O:/new" nixbox-arch chroot /new /bin/bash -ec '
@@ -27,4 +28,4 @@ sudo bash -ec 'cd "$1"
   for n in null zero full random urandom tty ptmx pts kgsl-3d0 dma_heap; do ln -s /dev/$n dev/$n; done; ln -s /proc/self/fd dev/fd; for i in 0:stdin 1:stdout 2:stderr; do ln -s /proc/self/fd/${i%%:*} dev/${i##*:}; done
   rm -rf android/storage; ln -s /storage/emulated/0 android/storage; : > etc/machine-id; rm -f etc/resolv.conf; printf "nameserver 8.8.8.8\nnameserver 1.1.1.1\n" > etc/resolv.conf' _ "$O"
 echo "size: $(sudo du -sh "$O" | cut -f1)"
-sudo tar -C "$O" --numeric-owner -cf - . | zstd -q -T0 --ultra -${LEVEL:-22} -f -o "$W/out/rootfs.tar.zst"; ls -lh "$W/out/rootfs.tar.zst"
+sudo tar -C "$O" --numeric-owner -cf - . | zstd -q -T0 -B32M --ultra -${LEVEL:-22} -f -o "$W/out/rootfs.tar.zst"; ls -lh "$W/out/rootfs.tar.zst"
