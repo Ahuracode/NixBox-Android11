@@ -11,7 +11,8 @@ pkg up           upgrade what you installed
 U
 }
 prepare() {
-    mkdir -p "$R"/{usr,etc,var/cache/pacman/pkg} "$DB"/{sync,local}
+    umask 022; mkdir -p "$R"/{usr,etc,var/cache/pacman/pkg} "$DB"/{sync,local}
+    [ -L "$R/tmp" ] || { rm -rf "$R/tmp"; ln -s /tmp "$R/tmp"; }     # where pacman puts install scripts
     # pacman has to know the system's packages, or it would install them a second time
     if [ ! -e "$DB/.system" ] || [ "$SYS/local" -nt "$DB/.system" ]; then
         for d in "$SYS"/local/*/; do n=${d%/}; n=${n##*/}; [ -e "$DB/local/$n" ] || cp -r "$d" "$DB/local/$n"; done
@@ -19,17 +20,26 @@ prepare() {
     fi
 }
 pac() { LD_PRELOAD=/usr/lib/nixbox/libpkgroot.so pacman -r "$R" -b "$DB" --cachedir "$R/var/cache/pacman/pkg" --config /etc/pacman.conf --gpgdir /etc/pacman.d/gnupg --logfile "$R/pacman.log" "$@"; }
+# Lists of what is there are made for each tree; the hooks of pacman only see the system's
+lists() {
+    local s=$R/usr/share d
+    [ ! -d $s/mime/packages ] || update-mime-database $s/mime
+    [ ! -d $s/applications ] || update-desktop-database -q $s/applications
+    [ ! -d $s/glib-2.0/schemas ] || glib-compile-schemas $s/glib-2.0/schemas
+    for d in $s/icons/*/; do [ ! -e $d/index.theme ] || gtk-update-icon-cache -qtf $d; done
+    [ ! -d $s/fonts ] || fc-cache $s/fonts
+} 2>/dev/null
 fresh() { [ -n "$(find "$DB/sync" -name '*.db' -mmin -1440 2>/dev/null)" ] || pac -Sy; }
 mine() { ls "$DB/local" | grep -vxFf "$DB/.system" | sed 's/-[^-]*-[^-]*$//'; }
 c=$1; shift 2>/dev/null
 case $c in
-i|a|add|install) [ $# -gt 0 ] || { usage; exit 1; }; prepare; fresh; pac -S --needed --noconfirm "$@"; r=$?; rm -f "$R"/var/cache/pacman/pkg/*; exit $r;;
+i|a|add|install) [ $# -gt 0 ] || { usage; exit 1; }; prepare; fresh; pac -S --needed --noconfirm "$@"; r=$?; lists; rm -f "$R"/var/cache/pacman/pkg/*; exit $r;;
 f|find|search) prepare; fresh; pac -Ss "$@";;
 rm|remove) prepare; for p; do mine | grep -qx -- "$p" || { echo "pkg: $p is not one of yours (see: pkg ls)" >&2; exit 1; }; done
     pac -R --noconfirm "$@"; r=$?
     # and what only they needed
-    while o=$(comm -12 <(pac -Qqdt | sort) <(mine | sort)) && [ -n "$o" ]; do pac -R --noconfirm $o || break; done; exit $r;;
+    while o=$(comm -12 <(pac -Qqdt | sort) <(mine | sort)) && [ -n "$o" ]; do pac -R --noconfirm $o || break; done; lists; exit $r;;
 ls|list) prepare; mine;;
-up|upgrade) prepare; pac -Sy; m=$(mine); [ -z "$m" ] || pac -S --needed --noconfirm $m;;
+up|upgrade) prepare; pac -Sy; m=$(mine); [ -z "$m" ] || pac -S --needed --noconfirm $m; lists;;
 *) usage;;
 esac
