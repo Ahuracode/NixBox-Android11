@@ -74,12 +74,14 @@ public class Box extends Service {
             StringBuilder s = new StringBuilder(); for (InetAddress a : p.getDnsServers()) if (!a.isLinkLocalAddress()) s.append("nameserver ").append(a.getHostAddress()).append('\n');
             if (s.length() == 0) s.append("nameserver 1.1.1.1\n"); try { Files.write(Paths.get(r, "etc/resolv.conf"), s.toString().getBytes()); } catch (IOException e) { Log.w(TAG, "dns", e); } } });
     }
+    /** A pipe holds 64 KB, a third of a second of sound, which would all be delay: 8 KB is 43 ms. */
+    private static void small(FileDescriptor f) { try { Os.fcntlInt(f, 1031 /* F_SETPIPE_SZ */, 8192); } catch (Exception e) { Log.w(TAG, "pipe", e); } }
     private void speaker(String r) {
         int rate = 48000, min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
         AudioTrack t = new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()).setAudioFormat(new AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(min * 2).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build();
         byte[] b = new byte[3840]; long quiet = 0; boolean playing = false; android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
         // read-write, so that the pipe never ends when PulseAudio restarts
-        try (RandomAccessFile f = new RandomAccessFile(r + "/run/nixbox/speaker", "rw")) { for (;;) {
+        try (RandomAccessFile f = new RandomAccessFile(r + "/run/nixbox/speaker", "rw")) { small(f.getFD()); for (;;) {
             f.readFully(b); boolean silent = true; for (byte x : b) if (x != 0) { silent = false; break; }
             quiet = silent ? quiet + b.length : 0; if (quiet > rate * 4 * 2L) { if (playing) { t.pause(); t.flush(); playing = false; } continue; }
             if (!playing) { t.play(); playing = true; } t.write(b, 0, b.length); } } catch (IOException e) { Log.w(TAG, "speaker", e); }
@@ -92,6 +94,6 @@ public class Box extends Service {
     }
     @android.annotation.SuppressLint("MissingPermission") private void record(String r) {
         int rate = 48000, size = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT) * 2; byte[] b = new byte[1920]; AudioRecord a = null;
-        try (FileOutputStream f = new FileOutputStream(r + "/run/nixbox/mic")) { a = new AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size); a.startRecording(); while (micOn) { int n = a.read(b, 0, b.length); if (n > 0) f.write(b, 0, n); } } catch (Exception e) { Log.w(TAG, "record", e); } finally { if (a != null) a.release(); micOn = false; }
+        try (FileOutputStream f = new FileOutputStream(r + "/run/nixbox/mic")) { small(f.getFD()); a = new AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size); a.startRecording(); while (micOn) { int n = a.read(b, 0, b.length); if (n > 0) f.write(b, 0, n); } } catch (Exception e) { Log.w(TAG, "record", e); } finally { if (a != null) a.release(); micOn = false; }
     }
 }
