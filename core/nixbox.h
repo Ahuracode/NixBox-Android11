@@ -1,0 +1,26 @@
+#pragma once
+#include "sys.h"
+#define PATHLEN 4096
+#define ID_USER 1000            // the user nixbox
+enum { RUID, EUID, SUID, RGID, EGID, SGID, IDS };
+struct state {
+    char root[128]; int rootlen;     // the root file system on the host, without a slash at the end
+    char real[128]; int reallen;     // the same as the kernel names it (/data/user/0 and /data/data are one)
+    char loader[256];                // this program
+    char exe[PATHLEN];               // the guest's program, as the guest names it
+    u32 id[IDS];                     // the identity programs believe to have
+    u32 appuid;                      // the one they do have
+    int debug;
+    char *envids;                    // where NIXBOX= has the ids, so that others can read them from /proc/<pid>/environ
+};
+extern struct state S;
+void die(const char *what, long err);
+void logline(const char *a, const char *b, long v);
+void install_filter(void);
+void install_handler(void);
+void write_ids(void);
+long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags);
+// Host path of a guest path. Returns out, or the path itself when it is good as it is. *dirfd is changed when needed.
+const char *host_path(char *out, int *dirfd, const char *path);
+int strip_root(char *path, int len);   // host path to guest path, in place; the new length
+long sysv(int nr, const long *a);
