@@ -1,4 +1,4 @@
-// unpack ARCHIVE ROOT: puts a .tar.zst file system into ROOT, printing the percentage done. Absolute links get ROOT in
+// unpack ARCHIVE ROOT ("-" reads standard input): puts a .tar.zst file system into ROOT, printing the percentage done. Absolute links get ROOT in
 // front, as the core keeps them; those into the phone's own /proc, /sys, /dev and /storage stay.
 #include "sys.h"
 void *memcpy(void *d, const void *s, size_t n) { char *a = d; const char *b = s; while (n >= 16) { __builtin_memcpy_inline(a, b, 16); a += 16; b += 16; n -= 16; } while (n--) *a++ = *b++; return d; }
@@ -12,7 +12,7 @@ static void zfree(void *o, void *p) {}
 #include ZSTD
 #define IN (1 << 20)
 #define OUT (4 << 20)
-static u8 in[IN], out[OUT]; static size_t pos, have; static int src; static u64 done, total; static long shown = -1;
+static u8 in[IN], out[OUT]; static size_t pos, have; static int src; static u64 done, total; static long shown = -1; static int ended;
 static ZSTD_DStream *z; static ZSTD_inBuffer ib = { in, 0, 0 }; static const char *root;
 static void fail(const char *a, const char *b, long e) {
     char m[1600], *p = put(m, "unpack: "); p = put(p, a); *p++ = ' '; for (int i = 0; b[i] && i < 1000; i++) *p++ = b[i];
@@ -23,10 +23,10 @@ static int fill(void) {      // the next part of the tar stream; 0 at its end
     while (!o.pos) {
         if (ib.pos == ib.size) {
             long n = SC(__NR_read, src, in, IN); if (n < 0) fail("reading", "the archive", n); if (!n) return 0;
-            ib.size = n; ib.pos = 0; done += n; long c = done * 100 / total;
+            ib.size = n; ib.pos = 0; done += n; long c = src ? done * 100 / total : -1;
             if (c != shown) { char m[8], *p = putnum(m, shown = c); *p++ = '\n'; SC(__NR_write, 1, m, p - m); }
         }
-        size_t r = ZSTD_decompressStream(z, &o, &ib); if (ZSTD_isError(r)) fail("bad data:", ZSTD_getErrorName(r), 0);
+        size_t r = ZSTD_decompressStream(z, &o, &ib); if (ZSTD_isError(r)) fail("bad data:", ZSTD_getErrorName(r), 0); ended = !r;
     }
     pos = 0; have = o.pos; return 1;
 }
@@ -42,7 +42,7 @@ static void copy(const char *from, const char *dst, u32 mode) {
 }
 void start_c(long *sp) {
     if (sp[0] != 3) fail("usage:", "unpack ARCHIVE ROOT", 0);
-    src = SC(__NR_openat, AT_FDCWD, sp[2], O_RDONLY); if (src < 0) fail("opening", (char *)sp[2], src);
+    src = streq((char *)sp[2], "-") ? 0 : SC(__NR_openat, AT_FDCWD, sp[2], O_RDONLY); if (src < 0) fail("opening", (char *)sp[2], src);
     struct stat st; SC(__NR_fstat, src, &st); total = st.st_size ? st.st_size : 1; root = (char *)sp[3]; SC(__NR_mkdirat, AT_FDCWD, root, 0755);
     z = ZSTD_createDStream_advanced((ZSTD_customMem){ zalloc, zfree, 0 }); if (!z) fail("out of", "memory", 0);
     char h[512]; int longname = 0, longlink = 0;
@@ -82,7 +82,8 @@ void start_c(long *sp) {
         if (r < 0) fail("creating", full, r);
         take(0, (size + 511) & ~511ul);
     }
-    if (shown != 100) fail("archive ends early after", name, 0);
+    while (fill());
+    if (src ? shown != 100 : !ended) fail("archive ends early after", name, 0);
     SC(__NR_exit_group, 0);
 }
 asm(".globl _start\n_start: mov x0, sp\n and sp, x0, #-16\n b start_c\n");
