@@ -11,7 +11,7 @@ sudo install -m755 "$W/out/libpkgroot.so" "$O/usr/lib/nixbox/"
 T=$(mktemp -d); tar xzf "$W/dl/aurora-wm-v0.6.6-linux-aarch64.tar.gz" -C "$T" --strip-components=1; sudo cp -r "$T" "$O/tmp/aurora"; rm -rf "$T"
 docker run --rm --platform linux/arm64 -v "$O:/new" nixbox-arch chroot /new /bin/bash -ec '
   export PATH=/usr/bin; id nixbox >/dev/null 2>&1 || useradd -m -u 1000 -G wheel -s /bin/bash nixbox; echo nixbox:nixbox | chpasswd
-  cp /etc/skel/.bash* /home/nixbox/; chmod 440 /etc/sudoers.d/nixbox; echo nixbox > /etc/hostname; printf "127.0.0.1 localhost nixbox\n::1 localhost\n" > /etc/hosts
+  cp -r /etc/skel/.bash* /etc/skel/.config /home/nixbox/; chmod 440 /etc/sudoers.d/nixbox; echo nixbox > /etc/hostname; printf "127.0.0.1 localhost nixbox\n::1 localhost\n" > /etc/hosts
   mkdir -p /android /home/nixbox/.config /run/user/1000 /run/nixbox /var/log/nixbox; ln -sfn /android/storage /home/nixbox/storage
   cd /tmp/aurora; ln -sf /bin/true /tmp/sudo; PATH=/usr/bin NO_RESTART=1 sh ./install.sh >/dev/null 2>&1; cd /; rm -rf /tmp/*
   sed -i "s/^#\?DisableSandbox.*//; s/^\[options\]/[options]\nDisableSandbox\nParallelDownloads = 5/; s/^CheckSpace/#CheckSpace/" /etc/pacman.conf

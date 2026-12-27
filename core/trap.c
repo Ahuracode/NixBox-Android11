@@ -248,7 +248,9 @@ static long later(struct later *l, int open, int nr, long a, long b, long c, lon
 static long memory_file(const char *h, long fl) {
     const char *r = after(h, "/proc/"), *q; if (!r) return -EACCES; if ((q = after(r, "self"))) r = q; else { long n = 0; while (*r >= '0' && *r <= '9') n = n * 10 + *r++ - '0'; if (n != SC(__NR_getpid)) return -EACCES; }
     if (!(r = after(r, "/fd/")) || !*r) return -EACCES; int fd = 0; for (; *r; r++) { if (*r < '0' || *r > '9' || fd > 1 << 20) return -EACCES; fd = fd * 10 + *r - '0'; }
-    char c[64]; long n = SC(__NR_readlinkat, AT_FDCWD, h, c, sizeof c - 1); if (n < 0) return -EACCES; c[n] = 0; return after(c, "/memfd:") ? SC(__NR_fcntl, fd, fl & O_CLOEXEC ? F_DUPFD_CLOEXEC : F_DUPFD, 0) : -EACCES;
+    char c[64]; long n = SC(__NR_readlinkat, AT_FDCWD, h, c, sizeof c - 1); if (n < 0) return -EACCES; c[n] = 0;
+    if (after(c, "/memfd:shared-memory-region")) return -EACCES;    // Chromium: checks that it is read-only, and has another way when refused
+    return after(c, "/memfd:") ? SC(__NR_fcntl, fd, fl & O_CLOEXEC ? F_DUPFD_CLOEXEC : F_DUPFD, 0) : -EACCES;
 }
 static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
     char b[PATHLEN]; int d = (int)a[0]; const char *h; long r;

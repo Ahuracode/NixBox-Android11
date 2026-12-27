@@ -1,0 +1,352 @@
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index 5ff28b1..f5c3176 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -17,6 +17,7 @@
+ #include "msm_kgsl.h"
+ 
+ #include "util/libsync.h"
++#include "util/list.h"
+ #include "util/os_file.h"
+ #include "util/timespec.h"
+ #include "util/u_debug.h"
+@@ -1237,12 +1238,115 @@ fail:
+    return result;
+ }
+ 
++/* What an opaque FD stands for: the state of a semaphore or fence that several
++ * devices of this process share. KGSL has no object like that, so it lives
++ * here; the FD is a memory file that holds its number. Another process cannot
++ * import it, and is told so. The state never points to a queue, whose device
++ * may be gone before the others.
++ */
++struct kgsl_shared_sync
++{
++   struct list_head link;
++   uint64_t tag[2]; /* process, number */
++   uint32_t refs;
++   int id_fd;
++   struct kgsl_syncobj syncobj;
++};
++
++static pthread_mutex_t kgsl_shared_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t kgsl_shared_cond; /* on the monotonic clock */
++static struct list_head kgsl_shared_list;
++static uint64_t kgsl_shared_count;
++
++static void
++kgsl_shared_init_once(void)
++{
++   pthread_condattr_t attr;
++   pthread_condattr_init(&attr);
++   pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
++   pthread_cond_init(&kgsl_shared_cond, &attr);
++   pthread_condattr_destroy(&attr);
++   list_inithead(&kgsl_shared_list);
++}
++
++static void
++kgsl_shared_lock(void)
++{
++   static pthread_once_t once = PTHREAD_ONCE_INIT;
++   pthread_once(&once, kgsl_shared_init_once);
++   pthread_mutex_lock(&kgsl_shared_mutex);
++}
++
++static void
++kgsl_shared_unref(struct kgsl_shared_sync *shared)
++{
++   if (!shared)
++      return;
++   kgsl_shared_lock();
++   if (--shared->refs == 0) {
++      list_del(&shared->link);
++      kgsl_syncobj_destroy(&shared->syncobj);
++      close(shared->id_fd);
++      free(shared);
++   }
++   pthread_mutex_unlock(&kgsl_shared_mutex);
++}
++
+ struct vk_kgsl_syncobj
+ {
+    struct vk_sync vk;
+-   struct kgsl_syncobj syncobj;
++   struct kgsl_syncobj syncobj; /* with `shared`, a copy: pull before reading, push after writing */
++   struct kgsl_shared_sync *shared;
+ };
+ 
++/* Waits until `abs_timeout_ns` for somebody to submit the signal. */
++static VkResult
++kgsl_shared_pull(struct tu_device *device, struct vk_kgsl_syncobj *s, uint64_t abs_timeout_ns)
++{
++   if (!s->shared)
++      return VK_SUCCESS;
++
++   kgsl_shared_lock();
++   struct timespec abstime;
++   timespec_from_nsec(&abstime, abs_timeout_ns);
++   int ret = 0;
++   while (s->shared->syncobj.state == KGSL_SYNCOBJ_STATE_UNSIGNALED && abs_timeout_ns && ret == 0) {
++      ret = abs_timeout_ns >= INT64_MAX ? pthread_cond_wait(&kgsl_shared_cond, &kgsl_shared_mutex)
++                                        : pthread_cond_timedwait(&kgsl_shared_cond, &kgsl_shared_mutex, &abstime);
++   }
++   kgsl_syncobj_reset(&s->syncobj);
++   VkResult result = kgsl_syncobj_dup(device, &s->shared->syncobj, &s->syncobj);
++   pthread_mutex_unlock(&kgsl_shared_mutex);
++   return result;
++}
++
++static VkResult
++kgsl_shared_push(struct tu_device *device, struct vk_kgsl_syncobj *s)
++{
++   if (!s->shared)
++      return VK_SUCCESS;
++
++   struct kgsl_syncobj copy;
++   if (s->syncobj.state == KGSL_SYNCOBJ_STATE_TS) {
++      kgsl_syncobj_init(&copy, false);
++      copy.fd = kgsl_syncobj_ts_to_fd(&s->syncobj);
++      if (copy.fd < 0)
++         return kgsl_sync_error(device, "timestamp fence export", errno);
++      copy.state = KGSL_SYNCOBJ_STATE_FD;
++   } else {
++      VkResult result = kgsl_syncobj_dup(device, &s->syncobj, &copy);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   kgsl_shared_lock();
++   kgsl_syncobj_reset(&s->shared->syncobj);
++   s->shared->syncobj = copy;
++   pthread_cond_broadcast(&kgsl_shared_cond);
++   pthread_mutex_unlock(&kgsl_shared_mutex);
++   return VK_SUCCESS;
++}
++
+ static VkResult
+ vk_kgsl_sync_init(struct vk_device *device,
+                   struct vk_sync *sync,
+@@ -1250,6 +1354,7 @@ vk_kgsl_sync_init(struct vk_device *device,
+ {
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
+    kgsl_syncobj_init(&s->syncobj, initial_value != 0);
++   s->shared = NULL;
+    return VK_SUCCESS;
+ }
+ 
+@@ -1258,6 +1363,7 @@ vk_kgsl_sync_finish(struct vk_device *device, struct vk_sync *sync)
+ {
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
+    kgsl_syncobj_destroy(&s->syncobj);
++   kgsl_shared_unref(s->shared);
+ }
+ 
+ static VkResult
+@@ -1265,7 +1371,7 @@ vk_kgsl_sync_reset(struct vk_device *device, struct vk_sync *sync)
+ {
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
+    kgsl_syncobj_reset(&s->syncobj);
+-   return VK_SUCCESS;
++   return kgsl_shared_push(container_of(device, struct tu_device, vk), s);
+ }
+ 
+ static VkResult
+@@ -1275,10 +1381,15 @@ vk_kgsl_sync_move(struct vk_device *device,
+ {
+    struct vk_kgsl_syncobj *d = container_of(dst, struct vk_kgsl_syncobj, vk);
+    struct vk_kgsl_syncobj *s = container_of(src, struct vk_kgsl_syncobj, vk);
++   struct tu_device *dev = container_of(device, struct tu_device, vk);
++   VkResult result = kgsl_shared_pull(dev, s, 0);
++   if (result != VK_SUCCESS)
++      return result;
+    kgsl_syncobj_reset(&d->syncobj);
+    d->syncobj = s->syncobj;
+    kgsl_syncobj_init(&s->syncobj, false);
+-   return VK_SUCCESS;
++   result = kgsl_shared_push(dev, s);
++   return result != VK_SUCCESS ? result : kgsl_shared_push(dev, d);
+ }
+ 
+ static VkResult
+@@ -1294,6 +1405,11 @@ vk_kgsl_sync_wait(struct vk_device *_device,
+    if (wait_flags & VK_SYNC_WAIT_PENDING)
+       return VK_SUCCESS;
+ 
++   VkResult result = kgsl_shared_pull(device, s, abs_timeout_ns);
++   if (result != VK_SUCCESS)
++      return result;
++   if (s->shared && s->syncobj.state == KGSL_SYNCOBJ_STATE_UNSIGNALED)
++      return VK_TIMEOUT;
+    return kgsl_syncobj_wait(device, &s->syncobj, abs_timeout_ns);
+ }
+ 
+@@ -1312,6 +1428,10 @@ vk_kgsl_sync_wait_many(struct vk_device *_device,
+    if (wait_flags & VK_SYNC_WAIT_ANY) {
+       struct kgsl_syncobj *syncobjs[wait_count];
+       for (uint32_t i = 0; i < wait_count; i++) {
++         VkResult result =
++            kgsl_shared_pull(device, container_of(waits[i].sync, struct vk_kgsl_syncobj, vk), 0);
++         if (result != VK_SUCCESS)
++            return result;
+          syncobjs[i] =
+             &container_of(waits[i].sync, struct vk_kgsl_syncobj, vk)->syncobj;
+       }
+@@ -1320,11 +1440,8 @@ vk_kgsl_sync_wait_many(struct vk_device *_device,
+                                    abs_timeout_ns);
+    } else {
+       for (uint32_t i = 0; i < wait_count; i++) {
+-         struct vk_kgsl_syncobj *s =
+-            container_of(waits[i].sync, struct vk_kgsl_syncobj, vk);
+-
+          VkResult result =
+-            kgsl_syncobj_wait(device, &s->syncobj, abs_timeout_ns);
++            vk_kgsl_sync_wait(_device, waits[i].sync, 0, wait_flags, abs_timeout_ns);
+          if (result != VK_SUCCESS)
+             return result;
+       }
+@@ -1346,7 +1463,8 @@ vk_kgsl_sync_import_sync_file(struct vk_device *device,
+          return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+       }
+    }
+-   return kgsl_syncobj_import(&s->syncobj, fd);
++   VkResult result = kgsl_syncobj_import(&s->syncobj, fd);
++   return result != VK_SUCCESS ? result : kgsl_shared_push(container_of(device, struct tu_device, vk), s);
+ }
+ 
+ static VkResult
+@@ -1355,9 +1473,81 @@ vk_kgsl_sync_export_sync_file(struct vk_device *device,
+                               int *pFd)
+ {
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
++   VkResult result = kgsl_shared_pull(container_of(device, struct tu_device, vk), s, 0);
++   if (result != VK_SUCCESS)
++      return result;
+    return kgsl_syncobj_export(container_of(device, struct tu_device, vk), &s->syncobj, pFd);
+ }
+ 
++static VkResult
++vk_kgsl_sync_import_opaque_fd(struct vk_device *device,
++                              struct vk_sync *sync,
++                              int fd)
++{
++   struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
++   struct kgsl_shared_sync *found = NULL;
++   uint64_t tag[2];
++
++   if (pread(fd, tag, sizeof(tag), 0) == sizeof(tag) && tag[0] == (uint64_t) getpid()) {
++      kgsl_shared_lock();
++      list_for_each_entry(struct kgsl_shared_sync, shared, &kgsl_shared_list, link) {
++         if (shared->tag[1] == tag[1]) {
++            found = shared;
++            found->refs++;
++            break;
++         }
++      }
++      pthread_mutex_unlock(&kgsl_shared_mutex);
++   }
++   if (!found)
++      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++
++   kgsl_shared_unref(s->shared);
++   s->shared = found;
++   kgsl_syncobj_reset(&s->syncobj);
++   return VK_SUCCESS;
++}
++
++static VkResult
++vk_kgsl_sync_export_opaque_fd(struct vk_device *device,
++                              struct vk_sync *sync,
++                              int *pFd)
++{
++   struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
++   struct tu_device *dev = container_of(device, struct tu_device, vk);
++
++   if (!s->shared) {
++      struct kgsl_shared_sync *shared = static_cast<struct kgsl_shared_sync *>(calloc(1, sizeof(*shared)));
++      if (!shared)
++         return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++      kgsl_syncobj_init(&shared->syncobj, false);
++      shared->refs = 1;
++      shared->tag[0] = getpid();
++      shared->tag[1] = p_atomic_inc_return(&kgsl_shared_count);
++      shared->id_fd = memfd_create("kgsl-semaphore", MFD_CLOEXEC);
++      if (shared->id_fd < 0 || pwrite(shared->id_fd, shared->tag, sizeof(shared->tag), 0) != sizeof(shared->tag)) {
++         VkResult result = kgsl_sync_error(dev, "opaque FD creation", errno);
++         if (shared->id_fd >= 0)
++            close(shared->id_fd);
++         free(shared);
++         return result;
++      }
++
++      kgsl_shared_lock();
++      list_add(&shared->link, &kgsl_shared_list);
++      pthread_mutex_unlock(&kgsl_shared_mutex);
++
++      s->shared = shared;
++      VkResult result = kgsl_shared_push(dev, s);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   *pFd = os_dupfd_cloexec(s->shared->id_fd);
++   return *pFd < 0 ? kgsl_sync_error(dev, "opaque FD export", errno) : VK_SUCCESS;
++}
++
+ const struct vk_sync_type vk_kgsl_sync_type = {
+    .size = sizeof(struct vk_kgsl_syncobj),
+    .features = static_cast<enum vk_sync_features>(
+@@ -1374,6 +1564,8 @@ const struct vk_sync_type vk_kgsl_sync_type = {
+    .move = vk_kgsl_sync_move,
+    .wait = vk_kgsl_sync_wait,
+    .wait_many = vk_kgsl_sync_wait_many,
++   .import_opaque_fd = vk_kgsl_sync_import_opaque_fd,
++   .export_opaque_fd = vk_kgsl_sync_export_opaque_fd,
+    .import_sync_file = vk_kgsl_sync_import_sync_file,
+    .export_sync_file = vk_kgsl_sync_export_sync_file,
+ };
+@@ -1496,7 +1688,7 @@ kgsl_bind_finalize(struct tu_kgsl_queue_submit *submit)
+ }
+ 
+ static VkResult
+-kgsl_queue_submit(struct tu_queue *queue, void *_submit,
++kgsl_queue_submit_unshared(struct tu_queue *queue, void *_submit,
+                   struct vk_sync_wait *waits, uint32_t wait_count,
+                   struct vk_sync_signal *signals, uint32_t signal_count,
+                   struct tu_u_trace_submission_data *u_trace_submission_data)
+@@ -1800,6 +1992,34 @@ fail_submit:
+    return result;
+ }
+ 
++static VkResult
++kgsl_queue_submit(struct tu_queue *queue, void *submit,
++                  struct vk_sync_wait *waits, uint32_t wait_count,
++                  struct vk_sync_signal *signals, uint32_t signal_count,
++                  struct tu_u_trace_submission_data *u_trace_submission_data)
++{
++   for (uint32_t i = 0; i < wait_count; i++) {
++      struct vk_kgsl_syncobj *s = container_of(waits[i].sync, struct vk_kgsl_syncobj, vk);
++      if (!s->shared)
++         continue;
++      /* The other device has been told to signal it, perhaps in a thread. */
++      VkResult result = kgsl_shared_pull(queue->device, s, os_time_get_absolute_timeout(2000000000ull));
++      if (result != VK_SUCCESS)
++         return result;
++      if (s->syncobj.state == KGSL_SYNCOBJ_STATE_UNSIGNALED) {
++         mesa_loge("kgsl: waiting for a shared semaphore that nobody signals");
++         kgsl_syncobj_init(&s->syncobj, true);
++      }
++   }
++
++   VkResult result = kgsl_queue_submit_unshared(queue, submit, waits, wait_count,
++                                                signals, signal_count, u_trace_submission_data);
++
++   for (uint32_t i = 0; i < signal_count && result == VK_SUCCESS; i++)
++      result = kgsl_shared_push(queue->device, container_of(signals[i].sync, struct vk_kgsl_syncobj, vk));
++   return result;
++}
++
+ static VkResult
+ kgsl_device_init(struct tu_device *dev)
+ {
