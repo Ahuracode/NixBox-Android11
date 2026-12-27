@@ -7,5 +7,6 @@ chmod 700 /run/user/1000; chmod 1777 /tmp /tmp/.X11-unix /dev/shm; echo $$ > /ru
 [ -e /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 [ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
 /usr/bin/sshd -E $L/sshd.log
+dbus-daemon --system --fork --nopidfile 2>$L/dbus-system.log
 [ -z "$NIXBOX_NO_DESKTOP" ] && exec setpriv --reuid 1000 --regid 1000 --clear-groups env HOME=/home/nixbox USER=nixbox LOGNAME=nixbox SHELL=/bin/bash /usr/lib/nixbox/session
 exec sleep infinity

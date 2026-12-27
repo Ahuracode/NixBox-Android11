@@ -119,16 +119,17 @@ static u32 owner_at(int dirfd, const char *host) {
 }
 static int foreign(u32 uid) { return uid == S.appuid || uid >= 10000; }
 
-static void put_state(char *b, const char *guest_exe, const char *host, const u32 *id) {
+static void put_state(char *b, const char *guest_exe, const char *host, const u32 *id, u64 mask) {
     char *p = put(b, "NIXBOX=");
     for (int i = 0; i < IDS; i++) { u32 v = id[i]; for (int k = 9; k--;) { p[k] = '0' + v % 10; v /= 10; } p += 9; *p++ = ':'; }
-    p = putnum(p, S.appuid); p = put(p, ":1:"); *p++ = S.debug ? '1' : '0'; *p++ = ':';
+    p = putnum(p, S.appuid); p = put(p, ":1:"); *p++ = S.debug ? '1' : '0'; *p++ = ':'; p = putnum(p, mask >> 32); *p++ = ':'; p = putnum(p, mask & 0xffffffff); *p++ = ':';
     p = put(p, S.root); *p++ = '\n'; p = put(p, guest_exe); *p++ = '\n'; put(p, host);
 }
 
 // ---- Starting programs ----
 
-long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags) {
+static u32 *my_slot(void);
+long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags, u64 mask) {
     int first = S.exe[0] == 1;
     char buf[PATHLEN], over[PATHLEN]; char head[256]; char interp[256], arg[128]; const char *host; long fd; u32 id[IDS]; struct stat st;
     int argc = 0, envc = 0; if (argv) while (argv[argc]) argc++; if (envp) while (envp[envc]) envc++;
@@ -170,12 +171,15 @@ long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags) {
     char *guest = __builtin_alloca(n + 24); memcpy(guest, buf, n + 1); strip_root(guest, n);
     if ((st.st_mode & S_ISUID) && owner(buf) == 0) id[EUID] = id[SUID] = 0;
     if ((st.st_mode & S_ISGID) && owner(buf) == 0) id[EGID] = id[SGID] = 0;
-    char *state = __builtin_alloca(2 * n + 420); put_state(state, guest, buf, id);
+    char *state = __builtin_alloca(2 * n + 460); put_state(state, guest, buf, id, mask);
     if (first) state[7 + 60 + 0] = state[7 + 60];
     if (first) { char *f = state + 67; while (*f != ':') f++; f[1] = '0'; }
     int k = 0; ev[k++] = state; for (int i = 0; i < envc; i++) if (!after(envp[i], "NIXBOX=")) ev[k++] = envp[i]; ev[k] = 0;
     if (S.debug) logline("exec", guest, 0);
+    // A child of vfork shares our memory and cannot give its stack back once it is another program: the kernel clears this word then
+    u32 *slot = my_slot(); long old = 0; if (slot) { if (SC(__NR_prctl, 40 /* PR_GET_TID_ADDRESS */, &old)) old = 0; SC(__NR_set_tid_address, slot); }
     r = SC(__NR_execve, S.loader, a, ev);
+    if (slot) SC(__NR_set_tid_address, old);
 fail:
     if (big) SC(__NR_munmap, av, big);
     return r;
@@ -233,7 +237,13 @@ static u32 peer_uid(int pid) {   // what a process believes to be
     const char *q = after(b, "NIXBOX="); if (!q) return S.id[EUID]; q += 10; return getnum(&q);
 }
 
-static long call(struct ucontext *uc, int nr, long *a) {
+// A call during which signals may arrive. It is prepared on a stack of ours but made on the program's own, which may be a small
+// signal stack: so little is kept there.
+struct later { long nr, a[6]; int open, close; u64 mask, set[2]; struct msghdr_ m; struct sockaddr_un u; char c[512]; };
+#define LATER 880
+_Static_assert(sizeof(struct later) <= LATER && LATER % 16 == 0, "LATER");
+static long later(struct later *l, int open, int nr, long a, long b, long c, long d, long e, long f) { l->nr = nr; l->open = open; l->a[0] = a; l->a[1] = b; l->a[2] = c; l->a[3] = d; l->a[4] = e; l->a[5] = f; return 0; }
+static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
     char b[PATHLEN]; int d = (int)a[0]; const char *h; long r;
     switch (nr) {
     case __NR_openat: case __NR_openat2: {
@@ -331,8 +341,8 @@ static long call(struct ucontext *uc, int nr, long *a) {
         if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(nr, c, a[1], a[2], a[3], a[4]); }
         return r;
     case __NR_chroot: return S.id[EUID] ? -EPERM : 0;      // sshd shuts itself in an empty directory
-    case __NR_execve: return do_exec(AT_FDCWD, (char *)a[0], (char **)a[1], (char **)a[2], 0);
-    case __NR_execveat: return do_exec(a[0], (char *)a[1], (char **)a[2], (char **)a[3], a[4]);
+    case __NR_execve: return do_exec(AT_FDCWD, (char *)a[0], (char **)a[1], (char **)a[2], 0, uc->uc_sigmask.sig[0]);
+    case __NR_execveat: return do_exec(a[0], (char *)a[1], (char **)a[2], (char **)a[3], a[4], uc->uc_sigmask.sig[0]);
 
     case __NR_getuid: return S.id[RUID]; case __NR_geteuid: return S.id[EUID];
     case __NR_getgid: return S.id[RGID]; case __NR_getegid: return S.id[EGID];
@@ -342,9 +352,11 @@ static long call(struct ucontext *uc, int nr, long *a) {
     case __NR_setreuid: return setids(RUID, EUID, SUID, a[0], a[1], (int)a[0] != -1 || ((int)a[1] != -1 && a[1] != S.id[RUID]) ? ((int)a[1] != -1 ? a[1] : S.id[EUID]) : -1);
     case __NR_setresuid: return setids(RUID, EUID, SUID, a[0], a[1], a[2]);
     // the group follows the rule of the user: only root changes it freely
-    case __NR_setgid: if (S.id[EUID] && a[0] != S.id[RGID] && a[0] != S.id[SGID]) return -EPERM; S.id[EGID] = a[0]; if (!S.id[EUID]) S.id[RGID] = S.id[SGID] = a[0]; write_ids(); return 0;
-    case __NR_setregid: if ((int)a[0] != -1) S.id[RGID] = a[0]; if ((int)a[1] != -1) S.id[EGID] = S.id[SGID] = a[1]; write_ids(); return 0;
-    case __NR_setresgid: for (int i = 0; i < 3; i++) if ((int)a[i] != -1) S.id[RGID + i] = a[i]; write_ids(); return 0;
+    case __NR_setgid: if (S.id[EUID] && !keepcaps && a[0] != S.id[RGID] && a[0] != S.id[SGID]) return -EPERM; S.id[EGID] = a[0]; if (!S.id[EUID]) S.id[RGID] = S.id[SGID] = a[0]; write_ids(); return 0;
+    case __NR_setregid: a[2] = (int)a[0] != -1 || ((int)a[1] != -1 && a[1] != S.id[RGID]) ? ((int)a[1] != -1 ? a[1] : S.id[EGID]) : -1;   // and on
+    case __NR_setresgid:
+        for (int i = 0; i < 3; i++) if ((int)a[i] != -1 && S.id[EUID] && !keepcaps && (u32)a[i] != S.id[RGID] && (u32)a[i] != S.id[EGID] && (u32)a[i] != S.id[SGID]) return -EPERM;
+        for (int i = 0; i < 3; i++) if ((int)a[i] != -1) S.id[RGID + i] = a[i]; write_ids(); return 0;
     case __NR_setfsuid: return S.id[EUID]; case __NR_setfsgid: return S.id[EGID];
     case __NR_getgroups: { u32 g[2] = { S.id[EGID], 998 }; int n = S.id[EUID] ? 2 : 1; if (a[0] == 0) return n; if (a[0] < n) return -EINVAL; memcpy((void *)a[1], g, n * 4); return n; }
     case __NR_setgroups: return S.id[EUID] && !keepcaps ? -EPERM : 0;
@@ -356,6 +368,7 @@ static long call(struct ucontext *uc, int nr, long *a) {
     case __NR_capset: return 0;
     case __NR_prctl:
         if (a[0] == PR_SET_KEEPCAPS || (a[0] == PR_SET_SECUREBITS && a[1] & 16)) keepcaps = a[1] && !S.id[EUID];
+        if (a[0] == PR_SET_SECCOMP && after(S.exe, "/usr/lib/ssh/sshd-")) return 0;   // sshd goes no further without; it runs unfiltered, and only for this phone
         switch (a[0]) { case PR_SET_NO_NEW_PRIVS: case PR_SET_DUMPABLE: case PR_CAPBSET_DROP: case PR_SET_KEEPCAPS: case PR_SET_SECUREBITS: case PR_CAP_AMBIENT: return 0;
         case PR_GET_NO_NEW_PRIVS: case PR_GET_SECCOMP: case PR_GET_KEEPCAPS: case PR_GET_SECUREBITS: return 0; case PR_CAPBSET_READ: return a[1] <= 40 ? 1 : -EINVAL; }
         return -EINVAL;                                     // a second filter would also judge this code
@@ -386,35 +399,41 @@ static long call(struct ucontext *uc, int nr, long *a) {
         if (a[0] == SIGSYS) { k = sys; if (a[1]) sys = *(struct ksigaction *)a[1]; if (a[2]) *(struct ksigaction *)a[2] = k; return 0; }
         if (a[1]) { k = *(struct ksigaction *)a[1]; k.mask &= ~SIGMASK_SYS; } return SC(nr, a[0], a[1] ? &k : 0, a[2], a[3]);
     }
-    case __NR_rt_sigsuspend: { u64 m = *(u64 *)a[0] & ~SIGMASK_SYS; return SC(nr, &m, 8); }
-    case __NR_ppoll: { u64 m = *(u64 *)a[3] & ~SIGMASK_SYS; return SC(nr, a[0], a[1], a[2], &m, 8); }
-    case __NR_epoll_pwait: { u64 m = *(u64 *)a[4] & ~SIGMASK_SYS; return SC(nr, a[0], a[1], a[2], a[3], &m, 8); }
+    // these set the mask themselves
+    case __NR_rt_sigsuspend: l->mask = *(u64 *)a[0] & ~SIGMASK_SYS; return later(l, 0, nr, (long)&l->mask, 8, 0, 0, 0, 0);
+    case __NR_ppoll: l->mask = *(u64 *)a[3] & ~SIGMASK_SYS; return later(l, 0, nr, a[0], a[1], a[2], (long)&l->mask, 8, 0);
+    case __NR_epoll_pwait: l->mask = *(u64 *)a[4] & ~SIGMASK_SYS; return later(l, 0, nr, a[0], a[1], a[2], a[3], (long)&l->mask, 8);
     case __NR_epoll_pwait2: {
-        u64 m = a[4] ? *(u64 *)a[4] & ~SIGMASK_SYS : uc->uc_sigmask.sig[0]; const struct __kernel_timespec *t = (void *)a[3]; long ms = -1;
-        if (t) { ms = t->tv_sec > 2000000 ? 2000000000 : t->tv_sec * 1000 + (t->tv_nsec + 999999) / 1000000; } return SC(__NR_epoll_pwait, a[0], a[1], a[2], ms, &m, 8);
+        l->mask = a[4] ? *(u64 *)a[4] & ~SIGMASK_SYS : uc->uc_sigmask.sig[0]; const struct __kernel_timespec *t = (void *)a[3]; long ms = -1;
+        if (t) { ms = t->tv_sec > 2000000 ? 2000000000 : t->tv_sec * 1000 + (t->tv_nsec + 999999) / 1000000; } return later(l, 0, __NR_epoll_pwait, a[0], a[1], a[2], ms, (long)&l->mask, 8);
     }
-    case __NR_pselect6: { struct { u64 *p; u64 n; } *g = (void *)a[5]; u64 m = g->p ? *g->p & ~SIGMASK_SYS : uc->uc_sigmask.sig[0]; struct { u64 *p; u64 n; } w = { &m, 8 }; return SC(nr, a[0], a[1], a[2], a[3], a[4], &w); }
-
-    case __NR_bind: case __NR_connect: {
+    case __NR_pselect6: {
+        struct { u64 *p; u64 n; } *g = (void *)a[5]; l->mask = g->p ? *g->p & ~SIGMASK_SYS : uc->uc_sigmask.sig[0]; l->set[0] = (u64)&l->mask; l->set[1] = 8;
+        return later(l, 0, nr, a[0], a[1], a[2], a[3], a[4], (long)l->set);
+    }
+    case __NR_accept: return later(l, 1, __NR_accept4, a[0], a[1], a[2], 0, 0, 0);     // Android allows apps only accept4
+    case __NR_connect: { int t, n = sock_addr(&l->u, (void *)a[1], a[2], &t); if (n < 0) return n; l->close = t; return later(l, 1, nr, a[0], n ? (long)&l->u : a[1], n ? n : a[2], 0, 0, 0); }
+    case __NR_socket: return a[0] == 16 && a[2] == 9 ? -EPROTONOSUPPORT : SC(nr, a[0], a[1], a[2]);   // audit: say there is none, "forbidden" stops PAM
+    case __NR_ioctl: {                                      // Android refuses the newer way to ask for terminal settings
+        r = SC(nr, a[0], a[1], a[2]); if (r != -EACCES) return r; if (a[1] == 0x5401) return -ENOTTY;
+        u32 *g = (void *)a[2], t[9]; static const int set[] = { 0x5402, 0x5403, 0x5404 };
+        if ((u32)a[1] == 0x802c542a) { r = SC(nr, a[0], 0x5401, t); if (r) return r == -EACCES ? -ENOTTY : r; memcpy(g, t, 36); g[9] = g[10] = 38400; return 0; }
+        r = SC(nr, a[0], set[(u32)a[1] - 0x402c542b], g); return r == -EACCES ? -ENOTTY : r;
+    }
+    case __NR_bind: {
         struct sockaddr_un u; int t; int n = sock_addr(&u, (void *)a[1], a[2], &t); if (n < 0) return n;
-        u64 all = ~0ul; if (nr == __NR_connect) SC(__NR_rt_sigprocmask, SIG_SETMASK, &uc->uc_sigmask, &all, 8);
-        r = n ? SC(nr, a[0], &u, n) : SC(nr, a[0], a[1], a[2]);
-        if (nr == __NR_connect) SC(__NR_rt_sigprocmask, SIG_SETMASK, &all, 0, 8);
-        if (nr == __NR_bind && !n) r = low_port(a[0], (void *)a[1], a[2], r);
-        if (t >= 0) SC(__NR_close, t); return r;
+        r = n ? SC(nr, a[0], &u, n) : low_port(a[0], (void *)a[1], a[2], SC(nr, a[0], a[1], a[2])); if (t >= 0) SC(__NR_close, t); return r;
     }
     case __NR_sendto: { struct sockaddr_un u; int t; int n = sock_addr(&u, (void *)a[4], a[5], &t); if (n < 0) return n; r = n ? SC(nr, a[0], a[1], a[2], a[3], &u, n) : SC(nr, a[0], a[1], a[2], a[3], a[4], a[5]); if (t >= 0) SC(__NR_close, t); return r; }
     case __NR_sendmsg: {
-        struct msghdr_ m = *(struct msghdr_ *)a[1]; struct sockaddr_un u; int t = -1; char c[512];
-        if (m.name) { int n = sock_addr(&u, m.name, m.namelen, &t); if (n < 0) return n; if (n) { m.name = &u; m.namelen = n; } }
-        if (m.control && m.controllen >= 16 && m.controllen <= sizeof c) {   // credentials have to be the real ones
-            memcpy(c, m.control, m.controllen); int hit = 0;
-            for (u64 o = 0; o + 16 <= m.controllen;) { struct cmsg_ *g = (void *)(c + o); if (g->len < 16) break; if (g->level == SOL_SOCKET_ && g->type == 2) { struct ucred_ *q = (void *)(g + 1); q->uid = q->gid = S.appuid; hit = 1; } o += (g->len + 7) & ~7ul; }
-            if (hit) m.control = c;
+        l->m = *(struct msghdr_ *)a[1]; int t = -1;
+        if (l->m.name) { int n = sock_addr(&l->u, l->m.name, l->m.namelen, &t); if (n < 0) return n; if (n) { l->m.name = &l->u; l->m.namelen = n; } }
+        if (l->m.control && l->m.controllen >= 16 && l->m.controllen <= sizeof l->c) {   // credentials have to be the real ones
+            memcpy(l->c, l->m.control, l->m.controllen); int hit = 0;
+            for (u64 o = 0; o + 16 <= l->m.controllen;) { struct cmsg_ *g = (void *)(l->c + o); if (g->len < 16) break; if (g->level == SOL_SOCKET_ && g->type == 2) { struct ucred_ *q = (void *)(g + 1); q->uid = q->gid = S.appuid; hit = 1; } o += (g->len + 7) & ~7ul; }
+            if (hit) l->m.control = l->c;
         }
-        SC(__NR_rt_sigprocmask, SIG_SETMASK, &uc->uc_sigmask, 0, 8);
-        r = SC(nr, a[0], &m, a[2]); u64 all = ~0ul; SC(__NR_rt_sigprocmask, SIG_SETMASK, &all, 0, 8);
-        if (t >= 0) SC(__NR_close, t); return r;
+        l->close = t; return later(l, 1, nr, a[0], (long)&l->m, a[2], 0, 0, 0);
     }
     case __NR_getsockname: case __NR_getpeername: {
         struct { u16 f; char p[126]; } u; int cap = *(int *)a[2], n = sizeof u - 1; r = SC(nr, a[0], &u, &n); if (r) return r;
@@ -439,25 +458,32 @@ static char stacks[SLOTS][SLOT] __attribute__((aligned(4096), section(".bss")));
 static u32 used[SLOTS];
 struct sysinfo_sig { int no, err, code, pad; void *addr; int nr; u32 arch; };
 
-__attribute__((used)) static void serve(struct ucontext *uc, struct sysinfo_sig *si) {
+__attribute__((used)) static void serve(struct ucontext *uc, struct sysinfo_sig *si, struct later *l) {
     __u64 *x = uc->uc_mcontext.regs; long a[6]; for (int i = 0; i < 6; i++) a[i] = x[i];
-    x[0] = call(uc, si->nr, a);
+    l->nr = -1; l->close = -1; x[0] = call(uc, si->nr, a, l);
 }
-// Which stack to use: blocking calls and exec stay on the caller's, since signals may arrive during them and a
-// process that exec replaces cannot give a slot back; the rest use one of ours, as some programs' stacks are tiny.
+__attribute__((used)) static void finish(struct ucontext *uc, struct later *l) {
+    if (l->nr < 0) return; u64 all = ~0ul;
+    if (l->open) SC(__NR_rt_sigprocmask, SIG_SETMASK, &uc->uc_sigmask, 0, 8);
+    long r = SC(l->nr, l->a[0], l->a[1], l->a[2], l->a[3], l->a[4], l->a[5]);
+    if (l->open) SC(__NR_rt_sigprocmask, SIG_SETMASK, &all, 0, 8);
+    if (l->close >= 0) SC(__NR_close, l->close); uc->uc_mcontext.regs[0] = r;
+}
 __attribute__((used)) static long take(struct sysinfo_sig *si) {
-    switch (si->nr) { case __NR_execve: case __NR_execveat: case __NR_connect: case __NR_sendmsg: case __NR_ppoll: case __NR_pselect6: case __NR_epoll_pwait: case __NR_epoll_pwait2: case __NR_rt_sigsuspend: return 0; }
     u32 h = ((u64)si >> 12) * 2654435761u >> 25;
     for (int i = 0; i < SLOTS; i++) { u32 k = (h + i) % SLOTS; if (!__atomic_load_n(&used[k], __ATOMIC_RELAXED) && !__atomic_exchange_n(&used[k], 1, __ATOMIC_ACQUIRE)) return (long)stacks[k] + SLOT; }
     return 0;
 }
 __attribute__((used)) static void give(u64 top) { __atomic_store_n(&used[(top - SLOT - (u64)stacks) / SLOT], 0, __ATOMIC_RELEASE); }
+static u32 *my_slot(void) { u64 a = (u64)__builtin_frame_address(0) - (u64)stacks; return a < sizeof stacks ? &used[a / SLOT] : 0; }
 void on_sys(int, void *, void *);
+#define TEXT_(x) #x
+#define TEXT(x) TEXT_(x)
 asm("on_sys: ldr w9, [x1, #8]\n cmp w9, #1\n b.ne 9f\n"           // only SYS_SECCOMP
-    " stp x29, x30, [sp, #-48]!\n stp x19, x20, [sp, #16]\n str x21, [sp, #32]\n mov x29, sp\n mov x19, x1\n mov x20, x2\n"
+    " stp x29, x30, [sp, #-48]!\n stp x19, x20, [sp, #16]\n stp x21, x22, [sp, #32]\n mov x29, sp\n mov x19, x1\n mov x20, x2\n sub sp, sp, #" TEXT(LATER) "\n mov x22, sp\n"
     " mov x0, x1\n bl take\n mov x21, x0\n cbz x0, 1f\n mov sp, x0\n"
-    "1: mov x0, x20\n mov x1, x19\n bl serve\n mov sp, x29\n cbz x21, 2f\n mov x0, x21\n bl give\n"
-    "2: ldr x21, [sp, #32]\n ldp x19, x20, [sp, #16]\n ldp x29, x30, [sp], #48\n9: ret\n"
+    "1: mov x0, x20\n mov x1, x19\n mov x2, x22\n bl serve\n mov sp, x22\n cbz x21, 2f\n mov x0, x21\n bl give\n"
+    "2: mov x0, x20\n mov x1, x22\n bl finish\n mov sp, x29\n ldp x21, x22, [sp, #32]\n ldp x19, x20, [sp, #16]\n ldp x29, x30, [sp], #48\n9: ret\n"
     "on_ret: mov x8, #139\n svc #0\n");
 void on_ret(void);
 void install_handler(void) {
@@ -467,6 +493,7 @@ void install_handler(void) {
 }
 
 static const u16 always[] = {
+    __NR_accept, __NR_clone3 /* it can take our signal handler away; glibc goes back to clone */,
     __NR_openat, __NR_openat2, __NR_newfstatat, __NR_fstat, __NR_statx, __NR_faccessat, __NR_faccessat2, __NR_readlinkat, __NR_getcwd, __NR_mkdirat, __NR_mknodat,
     __NR_unlinkat, __NR_symlinkat, __NR_linkat, __NR_renameat, __NR_renameat2, __NR_fchmodat, __NR_fchmodat2, __NR_fchownat, __NR_fchown, __NR_utimensat, __NR_inotify_add_watch,
     __NR_truncate, __NR_statfs, __NR_chdir, __NR_setxattr, __NR_lsetxattr, __NR_getxattr, __NR_lgetxattr, __NR_listxattr, __NR_llistxattr, __NR_removexattr, __NR_lremovexattr,
@@ -489,6 +516,9 @@ void install_filter(void) {
     for (unsigned i = 0; i < sizeof nonzero / sizeof *nonzero; i++) { JP(BPF_JEQ, nonzero[i].nr, 0, 5); LD(ARG(nonzero[i].arg)); JP(BPF_JEQ, 0, 0, 2); LD(ARG(nonzero[i].arg) + 4); JP(BPF_JEQ, 0, 0, 0); f[n - 1].jt = 1; ST(BPF_JMP | BPF_JA, 0); f[n - 1].jf = 1; }
     JP(BPF_JEQ, __NR_getsockopt, 0, 2); LD(ARG(2)); JP(BPF_JEQ, SO_PEERCRED_, 0, 0); f[n - 1].jt = 2;
     JP(BPF_JEQ, __NR_kill, 0, 2); LD(ARG(0)); JP(BPF_JEQ, -1, 0, 0); f[n - 1].jt = 2;
+    JP(BPF_JEQ, __NR_socket, 0, 2); LD(ARG(2)); JP(BPF_JEQ, 9, 0, 0); f[n - 1].jt = 2;
+    static const u32 ttys[] = { 0x5401, 0x802c542a, 0x402c542b, 0x402c542c, 0x402c542d }; int io = n, tc = 5;
+    JP(BPF_JEQ, __NR_ioctl, 0, tc + 1); LD(ARG(1)); for (int i = 0; i < tc; i++) JP(BPF_JEQ, ttys[i], 0, 0);
     JP(BPF_JEQ, __NR_prctl, 1, 0); ST(BPF_RET | BPF_K, SECCOMP_RET_ALLOW); LD(ARG(0));
     int pfirst = n, pc = sizeof prctls; for (int i = 0; i < pc; i++) JP(BPF_JEQ, prctls[i], 0, 0);
     int allow = n; ST(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
@@ -501,14 +531,15 @@ void install_filter(void) {
         struct sock_filter *q = &f[i];
         if (q->code == (BPF_JMP | BPF_JA)) q->k = check - i - 1;
     }
-    // the blocks of nonzero, getsockopt and kill, by position
+    // the blocks of nonzero, getsockopt, kill and socket, by position
     int at = first + c;
     for (unsigned i = 0; i < sizeof nonzero / sizeof *nonzero; i++, at += 6) {
         f[at].jt = 0; f[at].jf = 5;
         f[at + 2].jt = 0; f[at + 2].jf = 2;                     // low half not zero: trap
         f[at + 4].jt = allow - (at + 4) - 1; f[at + 4].jf = 0;  // both zero: allow
     }
-    for (int i = 0; i < 2; i++, at += 3) { f[at].jt = 0; f[at].jf = 2; f[at + 2].jt = check - (at + 2) - 1; f[at + 2].jf = allow - (at + 2) - 1; }
+    for (int i = 0; i < 3; i++, at += 3) { f[at].jt = 0; f[at].jf = 2; f[at + 2].jt = check - (at + 2) - 1; f[at + 2].jf = allow - (at + 2) - 1; }
+    for (int i = 0; i < tc; i++) { int k = io + 2 + i; f[k].jt = check - k - 1; if (i == tc - 1) f[k].jf = allow - k - 1; }
     struct sock_fprog prog = { n, f };
     long r = SC(__NR_prctl, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); if (r) die("no_new_privs", r);
     r = SC(__NR_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog); if (r) die("seccomp", r);

@@ -70,7 +70,7 @@ static void map_elf(const char *host, struct image *im) {
     im->base = bias; im->entry = bias + h.e_entry; im->phnum = h.e_phnum;
 }
 
-// NIXBOX=<9 digits>:x6:<appuid>:<filtered>:<debug>:<root>\n<guest exe>\n<host exe>
+// NIXBOX=<9 digits>:x6:<appuid>:<filtered>:<debug>:<signal mask, high and low half>:<root>\n<guest exe>\n<host exe>
 void write_ids(void) {
     char *p = S.envids; if (!p) return;
     for (int i = 0; i < IDS; i++) { u32 v = S.id[i]; for (int k = 9; k--;) { p[k] = '0' + v % 10; v /= 10; } p += 10; }
@@ -91,6 +91,9 @@ __attribute__((noreturn)) void start(u64 *sp) {
     S.appuid = SC(__NR_getuid);       // a first start; later ones are told, since this traps then
     if (!mine) {
         // nixbox ROOT UID DIR PROGRAM [ARGUMENTS]: from Android
+        // Java starts programs with every signal blocked and some ignored; Linux begins with none
+        u64 none = 0; SC(__NR_rt_sigprocmask, 2 /* set */, &none, 0, 8);
+        for (int i = 1; i < 32; i++) { u64 k[4] = { 0 }; if (i != 9 && i != 19) SC(__NR_rt_sigaction, i, k, 0, 8); }
         if (argc < 5) die("usage: nixbox ROOT UID DIR PROGRAM [ARG...]", argc);
         S.rootlen = put(S.root, argv[1]) - S.root;
         const char *u = argv[2]; u32 id = getnum(&u); for (int i = 0; i < IDS; i++) S.id[i] = id;
@@ -98,12 +101,12 @@ __attribute__((noreturn)) void start(u64 *sp) {
         find_real_root();
         char b[PATHLEN]; int d = AT_FDCWD; long r = SC(__NR_chdir, host_path(b, &d, argv[3])); if (r) die("cannot enter directory", r);
         S.exe[0] = 1;                 // says that no filter is there yet
-        r = do_exec(AT_FDCWD, argv[4], argv + 4, envp, 0);
+        r = do_exec(AT_FDCWD, argv[4], argv + 4, envp, 0, 0);
         logline("cannot start", argv[4], r); die("exec", r);
     }
     const char *p = mine + 7; S.envids = (char *)p;
     for (int i = 0; i < IDS; i++) { S.id[i] = getnum(&p); p++; }
-    S.appuid = getnum(&p); p++; int filtered = getnum(&p); p++; S.debug = getnum(&p); p++;
+    S.appuid = getnum(&p); p++; int filtered = getnum(&p); p++; S.debug = getnum(&p); p++; u64 mask = getnum(&p) << 32; p++; mask |= getnum(&p); p++;
     char host[PATHLEN]; char *d = S.root; while (*p != '\n') *d++ = *p++; *d = 0; S.rootlen = d - S.root; p++;
     d = S.exe; while (*p != '\n') *d++ = *p++; *d = 0; p++; put(host, p);
     find_real_root();
@@ -136,6 +139,7 @@ __attribute__((noreturn)) void start(u64 *sp) {
         }
         *w++ = k; *w++ = v;
     }
+    mask &= ~(1ul << 30); SC(__NR_rt_sigprocmask, 2, &mask, 0, 8);
     asm volatile("mov sp, %0\n mov x0, xzr\n mov x1, xzr\n mov x2, xzr\n mov x29, xzr\n mov x30, xzr\n br %1" : : "r"(ns), "r"(entry) : "x0", "x1", "x2", "x30", "memory");
     __builtin_unreachable();
 }

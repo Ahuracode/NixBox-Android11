@@ -1,9 +1,10 @@
 #!/bin/bash
 # The desktop of the user: X, sound and the window manager.
 . /etc/profile.d/nixbox.sh; L=/var/log/nixbox; cd ~
-for f in speaker mic mic-wanted; do [ -p /run/nixbox/$f ] || mkfifo /run/nixbox/$f; done
+rm -f /run/nixbox/mic $L/pulse.log   # PulseAudio makes this one itself
+for f in speaker mic-wanted; do [ -p /run/nixbox/$f ] || mkfifo /run/nixbox/$f; done
 dbus-daemon --session --address=$DBUS_SESSION_BUS_ADDRESS --fork --nopidfile 2>$L/dbus.log
-pulseaudio -n -F /etc/pulse/nixbox.pa --daemonize=no --exit-idle-time=-1 --disable-shm=yes --log-target=newfile:$L/pulse.log 2>/dev/null &
+pulseaudio -n -F /etc/pulse/nixbox.pa --daemonize=no --exit-idle-time=-1 --disable-shm=yes --log-target=file:$L/pulse.log 2>/dev/null &
 # The app turns the microphone on only while a program records
 { sleep 2; on=0; while read -r _; do n=0; pactl list short source-outputs | grep -q . && n=1; [ $n = $on ] || { on=$n; echo -n $n; }; done < <(echo; exec pactl subscribe 2>/dev/null | grep --line-buffered source-output); } > /run/nixbox/mic-wanted &
 fails=0   # three quick ends in a row and it stops, rather than load the phone

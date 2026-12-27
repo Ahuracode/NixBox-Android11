@@ -47,7 +47,7 @@ public class Box extends Service {
             if (!new File(r, ".complete").exists()) unpack(r);
             dns(r); say("Starting Linux");
             for (String d : new String[] { "run/nixbox", "var/log/nixbox" }) new File(r, d).mkdirs();
-            for (String f : new String[] { "speaker", "mic", "mic-wanted" }) { File p = new File(r + "/run/nixbox/" + f); if (!p.exists()) Os.mkfifo(p.getPath(), 0600); }
+            for (String f : new String[] { "speaker", "mic-wanted" }) { File p = new File(r + "/run/nixbox/" + f); if (!p.exists()) Os.mkfifo(p.getPath(), 0600); }
             if (!Native.listen(r + "/run/nixbox/display")) throw new IOException("cannot listen for the desktop");
             new Thread(() -> speaker(r), "speaker").start(); new Thread(() -> mic(r), "mic").start();
             ProcessBuilder b = new ProcessBuilder(lib("nixbox"), r, "0", "/", "/usr/lib/nixbox/init"); b.redirectErrorStream(true); b.environment().clear();

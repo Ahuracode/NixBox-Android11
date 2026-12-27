@@ -19,7 +19,7 @@ void logline(const char *a, const char *b, long v);
 void install_filter(void);
 void install_handler(void);
 void write_ids(void);
-long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags);
+long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags, u64 mask);
 // Host path of a guest path. Returns out, or the path itself when it is good as it is. *dirfd is changed when needed.
 const char *host_path(char *out, int *dirfd, const char *path);
 const char *behind(char *out, const char *host);
