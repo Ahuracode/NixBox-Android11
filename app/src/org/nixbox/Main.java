@@ -31,7 +31,8 @@ public class Main extends Activity implements SurfaceHolder.Callback {
     @Override public void onWindowFocusChanged(boolean f) { if (f) hideBars(); }
     private void toggleKeyboard() { InputMethodManager m = getSystemService(InputMethodManager.class); WindowInsets i = view.getRootWindowInsets(); if (i != null && i.isVisible(WindowInsets.Type.ime())) m.hideSoftInputFromWindow(view.getWindowToken(), 0); else { view.requestFocus(); m.showSoftInput(view, 0); } }
     @Override public void surfaceCreated(SurfaceHolder h) { }
-    @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) { Native.surface(h.getSurface(), w, ht, (int) (getDisplay().getRefreshRate() * 1000)); }
+    @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) { Native.surface(h.getSurface(), w, ht, (int) (fastest() * 1000)); }
+    private float fastest() { Display d = getDisplay(); float r = d.getRefreshRate(); for (Display.Mode m : d.getSupportedModes()) if (m.getPhysicalWidth() == d.getMode().getPhysicalWidth()) r = Math.max(r, m.getRefreshRate()); return r; }
     @Override public void surfaceDestroyed(SurfaceHolder h) { Native.surface(null, 0, 0, 0); }
 
     private boolean key(int code, KeyEvent e, boolean down) {

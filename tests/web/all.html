@@ -12,7 +12,7 @@ if(gl){const x=gl.getExtension('WEBGL_debug_renderer_info');say('webgl',gl.getPa
 if(!location.search.includes("nocam"))(async()=>{ const face=new URLSearchParams(location.search).get('cam')||'Front';
  try{await navigator.mediaDevices.getUserMedia({video:true,audio:true}).then(s=>s.getTracks().forEach(t=>t.stop()));
   const d=await navigator.mediaDevices.enumerateDevices();say('devices',d.map(x=>x.label).join(','));const c=d.find(x=>x.kind=='videoinput'&&x.label.includes(face));
-  const s=await navigator.mediaDevices.getUserMedia({video:{deviceId:c.deviceId,width:1280,height:720},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});v.srcObject=s;await v.play();
+  const s=await navigator.mediaDevices.getUserMedia({video:{deviceId:{exact:c.deviceId},width:1280,height:720},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});v.srcObject=s;await v.play();
   let k=0;const cb=()=>{k++;v.requestVideoFrameCallback(cb)};v.requestVideoFrameCallback(cb);const t=performance.now();
   const a=new AudioContext(),os=a.createOscillator(),an=a.createAnalyser();an.fftSize=8192;os.frequency.value=1000;os.connect(a.destination);a.createMediaStreamSource(s).connect(an);await a.resume();os.start();await wait(3000);
   const b=new Float32Array(4096);an.getFloatFrequencyData(b);const at=f=>b[Math.round(f*8192/a.sampleRate)].toFixed(0);say('mic dB at 1000/1700 Hz',at(1000)+'/'+at(1700));os.stop();

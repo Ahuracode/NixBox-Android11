@@ -50,6 +50,8 @@ static void show(const struct nb_msg *m) {
     ASurfaceTransaction *t = ASurfaceTransaction_create(); ASurfaceTransaction_setBuffer(t, sc, buf[i], -1); ASurfaceTransaction_setVisibility(t, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
     ASurfaceTransaction_setBufferTransparency(t, sc, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
     ARect r = { m->b, m->c, m->b + m->d, m->c + m->e }; if (m->d > 0) ASurfaceTransaction_setDamageRegion(t, sc, &r, 1);
+    // Untouched, the phone slows its screen to 60 or 30 Hz and every program with it. Android forgets this wish by itself when no more pictures come.
+    if (MHZ > 0) ASurfaceTransaction_setFrameRate(t, sc, MHZ / 1000.f, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);
     struct done *d = malloc(sizeof *d); *d = (struct done){ gen, onscreen == i ? -1 : onscreen, sc }; ASurfaceControl_acquire(sc); ASurfaceTransaction_setOnComplete(t, d, complete);
     onscreen = i; ASurfaceTransaction_apply(t); ASurfaceTransaction_delete(t);
 }
