@@ -28,6 +28,7 @@
 #include <mipointer.h>
 #include <micmap.h>
 #include <damage.h>
+#include <arm_neon.h>
 #include <dri3.h>
 #include <present.h>
 #include <misyncshm.h>
@@ -83,6 +84,16 @@ static int connect_app(void) {
 static void sync_buf(int fd, uint64_t f) { struct dma_buf_sync s = { f }; while (ioctl(fd, DMA_BUF_IOCTL_SYNC, &s) < 0 && errno == EINTR); }
 static CARD32 flush_cb(OsTimerPtr t, CARD32 now, void *arg);
 static void arm(void) { if (!N.armed) { N.armed = 1; uint64_t f = frame_us(), n = now_us(); N.timer = TimerSet(N.timer, 0, (f - n % f) / 1000 + 1, flush_cb, 0); } }
+// X draws BGRX; the phone gets opaque RGBA. BGRA buffers abort SurfaceFlinger (and with it all of Android) when it composes with the GPU.
+static void to_rgba(uint32_t *d, const uint32_t *s, int n) {
+    static const uint8_t order[16] = { 2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15 };
+    const uint8x16_t t = vld1q_u8(order), a = vreinterpretq_u8_u32(vdupq_n_u32(0xff000000));
+    for (; n >= 16; n -= 16, s += 16, d += 16) {
+        uint8x16x4_t v = vld1q_u8_x4((const uint8_t *)s); for (int i = 0; i < 4; i++) v.val[i] = vorrq_u8(vqtbl1q_u8(v.val[i], t), a);
+        vst1q_u8_x4((uint8_t *)d, v);
+    }
+    for (; n-- > 0; s++) *d++ = 0xff000000 | (*s & 0xff00) | (*s >> 16 & 0xff) | (*s & 0xff) << 16;
+}
 static void flush_screen(void) {
     RegionPtr d = DamageRegion(N.damage); if (!RegionNotEmpty(d) || N.fd < 0) return;
     PixmapPtr p = N.screen->GetScreenPixmap(N.screen); if (p->drawable.width != N.w || p->drawable.height != N.h) return;
@@ -93,8 +104,7 @@ static void flush_screen(void) {
     struct buf *b = &N.b[i]; int n = RegionNumRects(&b->stale); BoxPtr r = RegionRects(&b->stale);
     sync_buf(b->fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
     const char *src = p->devPrivate.ptr; int ss = p->devKind;
-    for (; n--; r++) { size_t len = (r->x2 - r->x1) * 4; if (len == ss && ss == N.stride) { memcpy(b->map + (size_t)r->y1 * ss, src + (size_t)r->y1 * ss, len * (r->y2 - r->y1)); continue; }
-        for (int y = r->y1; y < r->y2; y++) memcpy(b->map + (size_t)y * N.stride + r->x1 * 4, src + (size_t)y * ss + r->x1 * 4, len); }
+    for (; n--; r++) for (int y = r->y1; y < r->y2; y++) to_rgba((uint32_t *)(b->map + (size_t)y * N.stride) + r->x1, (const uint32_t *)(src + (size_t)y * ss) + r->x1, r->x2 - r->x1);
     sync_buf(b->fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
     RegionEmpty(&b->stale); b->busy = 1; N.next = (i + 1) % N.n;
     struct nb_msg m = { NB_SHOW, i, e.x1, e.y1, e.x2 - e.x1, e.y2 - e.y1, now_us() }; if (write(N.fd, &m, sizeof m) != sizeof m) xf86Msg(X_WARNING, "nixbox: the app does not read\n");

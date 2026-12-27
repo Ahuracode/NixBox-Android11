@@ -34,7 +34,7 @@ static void send_screen(void) {
 static int make_buffers(int w, int h) {
     for (int i = 0; i < BUFS; i++) if (buf[i]) { AHardwareBuffer_release(buf[i]); buf[i] = 0; }
     onscreen = -1; gen++; W = w; H = h;
-    AHardwareBuffer_Desc d = { .width = w, .height = h, .layers = 1, .format = 5 /* BGRA, what X draws */, .usage = AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY };
+    AHardwareBuffer_Desc d = { .width = w, .height = h, .layers = 1, .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM /* never BGRA: it aborts SurfaceFlinger */, .usage = AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY };
     for (int i = 0; i < BUFS; i++) { int r = AHardwareBuffer_allocate(&d, &buf[i]); if (r) { LOG("no screen buffer: %d", r); return 0; } }
     AHardwareBuffer_describe(buf[0], &d); stride = d.stride * 4; LOG("screen %dx%d, %d bytes a line", w, h, stride); return 1;
 }

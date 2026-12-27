@@ -23,4 +23,4 @@ while time.time() - t0 < secs:
         did = True; send(2, 0, 0, w // 2, h // 2); send(2, 1, 0, w // 2 + 40, h // 2); send(2, 2, 0, w // 2 + 40, h // 2); send(3, 100, 200); send(5, 1, 1); send(5, 1, 0); send(7, 30, 1); send(7, 30, 0)
 print('frames', shown)
 if last is not None:
-    b = bytes(maps[last]); rgb = bytearray(w * h * 3); rgb[0::3] = b[2::4]; rgb[1::3] = b[1::4]; rgb[2::3] = b[0::4]; open(out, 'wb').write(b'P6 %d %d 255\n' % (w, h) + rgb)
+    b = bytes(maps[last]); rgb = bytearray(w * h * 3); rgb[0::3] = b[0::4]; rgb[1::3] = b[1::4]; rgb[2::3] = b[2::4]; print("opaque", set(b[3::4]) == {255}); open(out, 'wb').write(b'P6 %d %d 255\n' % (w, h) + rgb)
