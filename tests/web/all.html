@@ -9,7 +9,7 @@ if(gl){const x=gl.getExtension('WEBGL_debug_renderer_info');say('webgl',gl.getPa
  gl.attachShader(p,sh(gl.VERTEX_SHADER,'#version 300 es\nvoid main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.;gl_Position=vec4(p,0,1);}'));
  gl.attachShader(p,sh(gl.FRAGMENT_SHADER,'#version 300 es\nprecision highp float;uniform float t;out vec4 c;void main(){vec2 z=(gl_FragCoord.xy/320.-vec2(1.5,1.)),k=vec2(sin(t)*.4-.4,cos(t)*.6);float n=0.;for(int i=0;i<60;i++){z=vec2(z.x*z.x-z.y*z.y,2.*z.x*z.y)+k;if(dot(z,z)>4.)break;n++;}c=vec4(n/60.,n/30.,.4,1);}'));
  gl.linkProgram(p);gl.useProgram(p);let n=0,t0=0;const T=gl.getUniformLocation(p,'t'),f=t=>{if(!t0)t0=t;gl.uniform1f(T,t/1000);gl.drawArrays(gl.TRIANGLES,0,3);if(++n%90==0)say('fps',(n*1000/(t-t0)).toFixed(1));if(n==180){n=0;t0=t}requestAnimationFrame(f)};requestAnimationFrame(f)}else say('webgl','none');
-(async()=>{ const face=new URLSearchParams(location.search).get('cam')||'Front';
+if(!location.search.includes("nocam"))(async()=>{ const face=new URLSearchParams(location.search).get('cam')||'Front';
  try{await navigator.mediaDevices.getUserMedia({video:true,audio:true}).then(s=>s.getTracks().forEach(t=>t.stop()));
   const d=await navigator.mediaDevices.enumerateDevices();say('devices',d.map(x=>x.label).join(','));const c=d.find(x=>x.kind=='videoinput'&&x.label.includes(face));
   const s=await navigator.mediaDevices.getUserMedia({video:{deviceId:c.deviceId,width:1280,height:720},audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});v.srcObject=s;await v.play();
