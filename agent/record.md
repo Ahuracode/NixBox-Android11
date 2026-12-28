@@ -27,3 +27,21 @@ Load in the game: Chromium about 2 cores in all (105+65+33+10%), Xorg 19%, app 1
 | systemd | start, stop, restart after kill -9, systemd-run, user manager; system start 1.06 s |
 | sudo | 14-25 s with dbus-broker (its activation asks polkit, which it would have to start itself), about 35 ms with dbus-daemon |
 | Clipboard | text both ways, also copied with NixBox in the background; PNG of 3 MB from Linux byte for byte; a built-in Android picture to Linux. Not tried: a picture from another app, pasting a Linux picture into one |
+
+# 2026-12-28, evening: release 0.2.0 (driver, flags and Aurora of the release put into the installed root)
+
+| Check | Result |
+|---|---|
+| tests/image.sh | full (1.2 GB) and lite (625 MB) pass |
+| tests/phone.sh, gpu.sh, rotate.sh | 24 of 24; all pass, glxgears 119 fps at 41% of one CPU; 3 of 3 |
+| Not tested yet | the first start of the released app: download from GitHub, unpack, desktop |
+
+WebGL Aquarium, canvas 1024x1024, frames a second over 4 s, Chromium on Linux and Chrome Dev on Android in turn, three rounds, **battery saver on**:
+
+| Fish | Linux | Android |
+|---|---|---|
+| 10000 | 31, 31, 35 | 46, 45, 55 (one tab open) |
+| 30000 | 13.3, 13.4, 14.8 | 8.6, 8.5, 9.0 (one tab open) |
+
+Not the final comparison: without battery saver Android once reached 14 at 30000 fish. To be repeated while charging.
+

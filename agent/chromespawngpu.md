@@ -50,6 +50,8 @@ until solved. Only results that were measured go in as facts; guesses are marked
 | 2026-12-28 19:20 | Claude Opus 5.6 | GPU trace with 288 constants | 23.7 fps, against 13.2 in the trace before. Not a comparison: the shader cache held 887 files instead of 437 and the game drew another place, so the shaders are not the same ones. The gain of the constants is shown on the PC only |
 | 2026-12-28 19:27 | Claude Opus 5.6 | at most 2 shader compiles at once, alone, with the new driver; order T N N T | with: 487 and 502 CPU seconds in 95 s, 13.8 and 16.3 fps. Without: 472 and 445 CPU seconds, 14.5 and 11.5 fps. It does not lower the load, and the speed differs as much between equal runs. Neither this nor the JavaScript settings are used |
 
+Android's battery saver switched itself on at 19:16 (battery at 40 %). The GPU trace of 19:20 and the test of 19:27 ran with it, the test of 19:15 without.
+
 ## Summary
 
 The big game (Orrow) is still not smooth: 11-24 fps in these runs at 730x304, and about 600 % of 800 % CPU while it compiles shaders. What the work did reach:
