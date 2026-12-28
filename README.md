@@ -33,14 +33,27 @@ The user is `nixbox`, the password `nixbox`, and `sudo` asks for none. SSH liste
 
 | Phone | Driver | What works |
 |---|---|---|
-| Snapdragon (Adreno) | Turnip | everything: Vulkan, OpenGL, WebGL, WebGPU, at full speed |
+| Snapdragon (Adreno) | Turnip | everything: Vulkan, OpenGL, WebGL, WebGPU, directly on the GPU |
 | Others (Mali, Xclipse, PowerVR …) | VirGL, through Android's own OpenGL driver | OpenGL and WebGL; no Vulkan, no WebGPU |
 | GPU not usable | processor only | OpenGL and WebGL drawn by the processor, slow |
 
 NixBox chooses by itself and falls back when a driver does not start; Advanced lets you choose. **Only Snapdragon is really supported today.** VirGL has been
 tested only by forcing it on a Snapdragon phone, not on a phone of another maker. Reports are welcome.
 
-<!-- MEASURED -->
+## Speed
+
+[Video, one minute](https://github.com/ecooxai/nixbox/releases/download/v0.2.0/nixbox.mp4): desktop, Blender and the two comparisons below.
+
+Measured on one phone (Snapdragon SM7435, Adreno 710, charging), Chromium in NixBox against Chrome Dev on Android, pictures a second:
+
+| Test | Linux in NixBox | Android Chrome |
+|---|---|---|
+| [WebGL Aquarium](https://webglsamples.org/aquarium/aquarium.html), 1024x1024, 30,000 fish | **15** | 12 |
+| The same, 10,000 fish | 34 | **60** (its upper limit) |
+| [Comet Night 7](https://www.spawn.co/@ecoo/comet-night-7), a WebGPU game, counted on the display | 37 | 40 |
+
+So: about equal in this game, ahead with very many objects, behind with fewer. The aquarium was run three times, the game's display count once for 12 seconds.
+Very big WebGPU games still stutter: [Orrow](https://www.spawn.co/@j/orrow) ran at 11 to 24 while it was preparing its shaders.
 
 ## Programs
 

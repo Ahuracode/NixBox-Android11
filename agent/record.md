@@ -43,5 +43,16 @@ WebGL Aquarium, canvas 1024x1024, frames a second over 4 s, Chromium on Linux an
 | 10000 | 32, 31, 35 | 46, 45, 52; 55 with only this tab open |
 | 30000 | 13.3, 13.4, 14.8 | 8.6, 8.5, 8.7; 9.0 with only this tab open |
 
-Not the final comparison: without battery saver Android once reached 14 at 30000 fish. To be repeated while charging.
+Final comparison, the same but charging and **battery saver off**, three rounds in turn:
+
+| Fish | Linux | Android |
+|---|---|---|
+| 10000 | 35.1, 34.3, 34.2 | 60.2, 60.1, 60.0 (its limit) |
+| 30000 | 14.9 to 15.0 | 11.8 to 12.1 |
+
+Comet Night 7, page 1000x420 at 2, target 60, at most 120, one run each. **The game's own counter misleads on Linux**: it said 58 to 87, the display got 37.
+Counted with `dumpsys SurfaceFlinger --timestats` over 12 s of play: Linux 443 pictures (37 fps), Android 475 (40 fps). The aquarium's counter is right: 158 pictures in 12 s, 13.2 fps, page 13.4.
+Why pictures get lost between Chromium and the display in the game is not known yet.
+
+Android's screenrecord drops pictures when Linux keeps the GPU full (51 in 16 s where the display got 13 a second); recording inside Linux with ffmpeg x11grab at 30 fps shows them.
 

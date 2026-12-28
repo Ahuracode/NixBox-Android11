@@ -34,6 +34,8 @@ def settings(target):
     for t in ('home and you' if t == 'home and you' else 'menu', 'settings', 'screen')[{'screen': 2, 'settings': 1}.get(t, 0):]:
         if not press('target frame rate', False): press(t); time.sleep(1.8)
     if not press(target): press('target frame rate'); time.sleep(1); press(target)
+    m = os.environ.get('MAX')      # the maximum frame rate, by its name in the menu
+    if m: time.sleep(1); press('maximum frame rate'); time.sleep(1); press(m)
     time.sleep(1); print(press('target frame rate', False), '|', press('maximum frame rate', False), '|', press('engine stats')); time.sleep(1); close()
 VK = {'w': 87, 'a': 65, 's': 83, 'd': 68}
 def key(k, down): tell('Input.dispatchKeyEvent', type='keyDown' if down else 'keyUp', key=k, code='Key' + k.upper(), windowsVirtualKeyCode=VK[k])
@@ -55,7 +57,8 @@ def scene(name, keys='', dx=0):
     for k in keys: key(k, 0)
     v = v[1:] or v; print(f'{name:20} fps: average {sum(v) / len(v):5.1f}   lowest {min(v):3}   highest {max(v):3}   below 60: {sum(x < 60 for x in v) * 100 // len(v)}%', *([f'game frames {sum(g) / len(g):.1f}'] if g else []), *sorted(size), flush=True)
 page('Page.bringToFront')
-if os.environ.get('SCALE'): page('Emulation.setDeviceMetricsOverride', width=0, height=0, deviceScaleFactor=float(os.environ['SCALE']), mobile=False); time.sleep(3); W, H = js('innerWidth'), js('innerHeight')
+VW, VH = map(int, os.environ.get('VIEW', '0x0').split('x'))      # VIEW=540x450 with SCALE=2: the same page size in both browsers
+if os.environ.get('SCALE'): page('Emulation.setDeviceMetricsOverride', width=VW, height=VH, deviceScaleFactor=float(os.environ['SCALE']), mobile=False); time.sleep(3); W, H = js('innerWidth'), js('innerHeight')
 for k in ('keyDown', 'keyUp'): tell('Input.dispatchKeyEvent', type=k, key='Enter', code='Enter', windowsVirtualKeyCode=13, **({'text': '\r'} if k == 'keyDown' else {}))      # OK of the first message
 print(f"window {W}x{H} at {js('devicePixelRatio')}"); time.sleep(1)
 P2 = os.environ.get('TARGET')
