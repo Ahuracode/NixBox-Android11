@@ -49,6 +49,7 @@ public class Box extends Service {
             for (String d : new String[] { "run/nixbox", "var/log/nixbox" }) new File(r, d).mkdirs();
             for (String f : new String[] { "speaker", "mic-wanted" }) { File p = new File(r + "/run/nixbox/" + f); if (!p.exists()) Os.mkfifo(p.getPath(), 0600); }
             for (String f : new String[] { "video0", "video1" }) new File(r + "/dev/" + f).createNewFile();
+            chip(r);
             if (!Native.listen(r + "/run/nixbox/display")) throw new IOException("cannot listen for the desktop");
             Clip.start(getApplicationContext(), r);
             new Thread(() -> speaker(r), "speaker").start(); new Thread(() -> mic(r), "mic").start(); new Thread(new Cameras(this, r), "cameras").start();
@@ -59,6 +60,12 @@ public class Box extends Service {
             int code = p.waitFor(); if (linux == p) say("Linux ended with code " + code);
         } catch (Exception e) { Log.e(TAG, "start", e); say("Could not start: " + e.getMessage()); }
         thread = null;
+    }
+    /** The names of the chip and of the phone, where Linux programs look for them; Android hides the real files. */
+    private static void chip(String r) throws IOException {
+        String maker = android.os.Build.SOC_MANUFACTURER; if (maker.equals("QTI")) maker = "Qualcomm";
+        String[][] all = { { "sys/devices/soc0/family", maker }, { "sys/devices/soc0/machine", android.os.Build.SOC_MODEL }, { "proc/device-tree/model", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL } };
+        for (String[] f : all) if (!f[1].equals(android.os.Build.UNKNOWN)) { File p = new File(r + "/usr/lib/nixbox/" + f[0]); p.getParentFile().mkdirs(); Files.write(p.toPath(), (f[1] + "\n").getBytes()); }
     }
     private void unpack(String r) throws Exception {
         say("Unpacking Linux"); File f = new File(getFilesDir(), "rootfs.tar.zst"); if (!f.canRead()) f = new File(getExternalFilesDir(null), "rootfs.tar.zst"); long total; InputStream in;

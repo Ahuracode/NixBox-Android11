@@ -296,7 +296,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         r = SC(__NR_openat, d, h, fl, mode);
         if (r == -ENOENT && !(fl & O_CREAT) && !after(h, "/sys/")) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_openat, AT_FDCWD, c, fl, mode); return r; }
         if (r == -EACCES || r == -ENOENT && after(h, "/sys/")) {
-            if (r == -EACCES && (r = memory_file(h, fl)) >= 0) return r;
+            if (r == -EACCES && ((r = memory_file(h, fl)) >= 0 || (r = hardware_open(h, fl)) >= 0)) return r;
             if (h[0] == '/' && (after(h, "/proc/") || after(h, "/sys/"))) {   // what Android hides has a stand-in
                 char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); long q = SC(__NR_openat, AT_FDCWD, c, fl & ~O_CREAT, 0); return q >= 0 ? q : r;
             }
@@ -322,6 +322,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         struct statx *st = (void *)a[4]; if (a[1] && !(h = host_path(b, &d, (char *)a[1]))) return -ENAMETOOLONG; if (!a[1]) h = "";
         r = SC(__NR_statx, d, h, a[2], a[3], st);
         if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_statx, AT_FDCWD, c, a[2], a[3], st); }
+        if (r == -EACCES && after(h, "/proc/") || r < 0 && after(h, "/sys/")) { char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); r = SC(__NR_statx, AT_FDCWD, c, a[2], a[3], st); }
         if (r == 0 && camera_name(h) >= 0) { st->stx_mode = S_IFCHR | 0666; st->stx_rdev_major = 81; st->stx_rdev_minor = 0x40 + camera_name(h); st->stx_size = 0; }
         static const char *const mounts[] = { "/proc", "/sys", "/dev", "/dev/shm", "/dev/pts", "/run", "/sys/fs/cgroup", 0 };     // as systemd wants them
         if (r == 0) for (int i = 0; a[1] && mounts[i]; i++) if (streq((char *)a[1], mounts[i])) { st->stx_attributes |= 0x2000; st->stx_attributes_mask |= 0x2000; }
@@ -334,6 +335,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         if (nr == __NR_faccessat2 && (a[3] & AT_SYMLINK_NOFOLLOW)) { struct stat st; return SC(__NR_newfstatat, d, h, &st, AT_SYMLINK_NOFOLLOW); }
         r = SC(__NR_faccessat, d, h, a[2]);
         if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_faccessat, AT_FDCWD, c, a[2]); }
+        if (r == -EACCES && after(h, "/proc/")) { char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); if (!SC(__NR_faccessat, AT_FDCWD, c, a[2] & ~2)) return a[2] & 2 ? r : 0; }
         if (r == -EACCES && !S.id[EUID] && !(a[2] & 1)) r = SC(__NR_faccessat, d, h, 0);
         return r;
     case __NR_readlinkat: {
@@ -425,6 +427,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         case PR_GET_NO_NEW_PRIVS: case PR_GET_SECCOMP: case PR_GET_KEEPCAPS: case PR_GET_SECUREBITS: return 0; case PR_CAPBSET_READ: return a[1] <= 40 ? 1 : -EINVAL; }
         return -EINVAL;                                     // a second filter would also judge this code
     case __NR_seccomp: return -EINVAL;
+    case __NR_lseek: r = SC(nr, a[0], a[1], a[2]); if (r == 0) hardware_rewound(d); return r;
     case __NR_kill: return -EPERM;                          // of -1: everything, also the app
     case __NR_uname: { struct new_utsname *u = (void *)a[0]; r = SC(nr, u); if (!r) { put(u->nodename, "nixbox"); put(u->release, NIX_RELEASE); put(u->version, "#1 SMP PREEMPT NixBox"); put(u->domainname, "(none)"); } return r; }
     case __NR_sethostname: case __NR_setdomainname: return S.id[EUID] ? -EPERM : 0;
@@ -574,6 +577,7 @@ void install_filter(void) {
     static const u32 ttys[] = { 0x5401, 0x802c542a, 0x402c542b, 0x402c542c, 0x402c542d }; int io = n, tc = 5;
     JP(BPF_JEQ, __NR_ioctl, 0, tc + 3); LD(ARG(1)); for (int i = 0; i < tc; i++) JP(BPF_JEQ, ttys[i], 0, 0);
     ST(BPF_ALU | BPF_AND | BPF_K, 0xff00); JP(BPF_JEQ, 0x5600 /* 'V': cameras */, 0, 0);
+    int seek = n; JP(BPF_JEQ, __NR_lseek, 0, 4); LD(ARG(2)); JP(BPF_JEQ, 0, 0, 0); LD(ARG(1)); JP(BPF_JEQ, 0, 0, 0);     // to the start
     JP(BPF_JEQ, __NR_prctl, 1, 0); ST(BPF_RET | BPF_K, SECCOMP_RET_ALLOW); LD(ARG(0));
     int pfirst = n, pc = sizeof prctls; for (int i = 0; i < pc; i++) JP(BPF_JEQ, prctls[i], 0, 0);
     int allow = n; ST(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
@@ -596,6 +600,7 @@ void install_filter(void) {
     for (int i = 0; i < 3; i++, at += 3) { f[at].jt = 0; f[at].jf = 2; f[at + 2].jt = check - (at + 2) - 1; f[at + 2].jf = allow - (at + 2) - 1; }
     for (int i = 0; i < tc; i++) { int k = io + 2 + i; f[k].jt = check - k - 1; }
     { int k = io + 3 + tc; f[k].jt = check - k - 1; f[k].jf = allow - k - 1; } if (check - first > 255) die("filter too long", check);
+    f[seek + 2].jf = allow - (seek + 2) - 1; f[seek + 4].jt = check - (seek + 4) - 1; f[seek + 4].jf = allow - (seek + 4) - 1;
     struct sock_fprog prog = { n, f };
     long r = SC(__NR_prctl, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); if (r) die("no_new_privs", r);
     r = SC(__NR_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog); if (r) die("seccomp", r);

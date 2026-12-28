@@ -33,6 +33,8 @@ long cgroup_open(int d, const char *h, long flags);
 void cgroup_made(int d, const char *h);
 long cgroup_remove(int d, const char *h);
 void cgroup_statfs(int fd, const char *h, void *to);
+long hardware_open(const char *h, long flags);
+void hardware_rewound(int fd);
 int camera_name(const char *host);      // 0 or 1, or -1 when this is not a camera
 long camera_open(int cam, long flags);
 long camera_ioctl(int fd, u32 cmd, void *arg, u64 mask);
