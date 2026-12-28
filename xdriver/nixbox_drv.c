@@ -124,7 +124,10 @@ static void on_message(struct nb_msg *m, int *fds, int nf) {
     case NB_SCREEN: if (take_screen(m, fds, nf)) {
         DisplayModePtr mode = xf86CVTMode(N.w, N.h, N.mhz / 1000.0, FALSE, FALSE); mode->HDisplay = N.w; mode->type = M_T_DRIVER | M_T_PREFERRED;
         xf86CrtcConfigPtr c = XF86_CRTC_CONFIG_PTR(N.scrn); xf86OutputPtr o = c->output[0];
-        RRGetInfo(N.screen, TRUE); xf86SetSingleMode(N.scrn, mode, RR_Rotate_0); (void)o; RRGetInfo(N.screen, TRUE); RRTellChanged(N.screen);
+        // The mode alone leaves the root window as it was: when the phone turns, the screen has to change its size too, which also tells the window manager
+        int dpi = monitorResolution > 0 ? monitorResolution : 160; o->mm_width = N.w * 254 / 10 / dpi; o->mm_height = N.h * 254 / 10 / dpi;
+        if (N.screen->width != N.w || N.screen->height != N.h) RRScreenSizeSet(N.screen, N.w, N.h, o->mm_width, o->mm_height);
+        RRGetInfo(N.screen, TRUE); xf86SetSingleMode(N.scrn, mode, RR_Rotate_0); RRGetInfo(N.screen, TRUE); RRTellChanged(N.screen);
         BoxRec b = { 0, 0, N.w, N.h }; RegionRec r; RegionInit(&r, &b, 1); DamageDamageRegion(&N.screen->GetScreenPixmap(N.screen)->drawable, &r); RegionUninit(&r); } break;
     case NB_TOUCH: post_touch(m); break;
     case NB_MOVE: if (p) { valuator_mask_set_double(v, 0, m->a * 65535.0 / (N.w - 1)); valuator_mask_set_double(v, 1, m->b * 65535.0 / (N.h - 1)); xf86PostMotionEventM(p, Absolute, v); } break;

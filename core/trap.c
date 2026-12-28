@@ -22,6 +22,10 @@ extern char text_start[], text_end[];
 
 // ---- Paths ----
 
+// What follows /proc/<pid>/root, which is our root for all our processes
+static const char *root_of(const char *p) {
+    if (!(p = after(p, "/proc/"))) return 0; const char *q = after(p, "self"); if (!q) { q = p; while (*q >= '0' && *q <= '9') q++; if (q == p) return 0; } return inside(q, "/root");
+}
 #define USER_PKG "/home/nixbox/.local/pkg"
 int strip_root(char *p, int len) {
     int n = 0; const char *r;
@@ -31,10 +35,11 @@ int strip_root(char *p, int len) {
         int rest = len - 19; memmove(p + 16, p + 19, rest + 1); memcpy(p, "/android/storage", 16); return 16 + rest; }
     else return len;
     const char *u = inside(p + n, USER_PKG); if (u && *u) n = u - p;
+    if (!u && (u = inside(p + n, CGROUPS))) { int k = len - (u - p); memmove(p + 14, u, k + 1); memcpy(p, "/sys/fs/cgroup", 14); return 14 + k; }
     len -= n; if (!len) { p[0] = '/'; p[1] = 0; return 1; }
     memmove(p, p + n, len + 1); return len;
 }
-static int fd_path(int fd, char *out, int size) {   // host path of a directory descriptor or of the current directory
+int fd_path(int fd, char *out, int size) {   // host path of a directory descriptor or of the current directory
     long n;
     if (fd == AT_FDCWD) { n = SC(__NR_getcwd, out, size); return n > 0 ? n - 1 : n; }
     char l[40]; putnum(put(l, "/proc/self/fd/"), fd);
@@ -62,9 +67,10 @@ static char *normal(char *d, char *from, const char *p) {  // appends p to the t
 }
 static const char *const host_dev[] = { "null", "zero", "full", "random", "urandom", "tty", "ptmx", "pts", "kgsl-3d0", "dma_heap", "ashmem", 0 };
 const char *host_path(char *out, int *dirfd, const char *path) {
-    if (!path || !*path) return path;
+    const char *r; if (!path || !*path) return path;
     if (strlen(path) >= PATHLEN - 200) return 0;
     if (path[0] != '/') {
+        if (path[0] == 'c' && (r = inside(path, "cgroup")) && fd_path(*dirfd, out, PATHLEN) == 7 && streq(out, "/sys/fs")) { char *e = put(put(out, S.root), CGROUPS); normal(e, e, r); return out; }
         if (path[0] != '.' || path[1] != '.') { if (!climbs(path, 0)) return path; }
         char *b = out; int n = fd_path(*dirfd, b, PATHLEN - 8); if (n < 0) return path;
         const char *in = inside(b, S.real); if (!in) in = inside(b, S.root); if (!in) return path;
@@ -75,14 +81,16 @@ const char *host_path(char *out, int *dirfd, const char *path) {
         return out;
     }
     while (path[1] == '/') path++;
-    const char *r;
     if (inside(path, S.root) || inside(path, S.real)) return path;
     if ((r = inside(path, "/proc"))) {
         const char *q = after(r, "/self/exe"); if (!q) q = after(r, "/thread-self/exe");
         if (!q && r[0] == '/') { const char *t = r + 1; if ((s64)getnum(&t) == SC(__NR_getpid)) q = after(t, "/exe"); }
         if (q && !*q) { int d = AT_FDCWD; char *e = put(out, S.root); put(e, S.exe); (void)d; return out; }
+        if ((q = root_of(path)) && !climbs(q, 0)) { put(put(out, S.root), *q ? q : "/"); return out; }
+        if ((q = inside(r, "/1")) && !climbs(r, 0) && init_pid()) { put(putnum(put(out, "/proc/"), init_pid()), q); return out; }
         return climbs(r, 0) ? (normal(put(out, S.root), out + S.rootlen, path), out) : path;
     }
+    if ((r = inside(path, "/sys/fs/cgroup"))) { char *e = put(put(out, S.root), CGROUPS); normal(e, e, r); return out; }
     if (inside(path, "/sys") && !climbs(path, 0)) return path;
     if ((r = after(path, "/dev/"))) {
         for (int i = 0; host_dev[i]; i++) if (inside(r, host_dev[i])) return path;
@@ -157,7 +165,7 @@ long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags, u
     char buf[PATHLEN], over[PATHLEN]; char head[256]; char interp[256], arg[128]; const char *host; long fd; u32 id[IDS]; struct stat st;
     int argc = 0, envc = 0; if (argv) while (argv[argc]) argc++; if (envp) while (envp[envc]) envc++;
     // at most two more arguments for each script on the way to an interpreter
-    long bytes = (argc + 12 + envc + 2) * 8, big = 0; char **av;
+    long bytes = (argc + 12 + envc + 3) * 8, big = 0; char **av;
     if (bytes > 8192) { av = (char **)SC(__NR_mmap, 0, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if ((long)av < 0 && (long)av > -4096) return (long)av; big = bytes; }
     else av = __builtin_alloca(bytes);
     char **ev = av + argc + 12; long r;
@@ -195,9 +203,10 @@ long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags, u
     if ((st.st_mode & S_ISUID) && owner(buf) == 0) id[EUID] = id[SUID] = 0;
     if ((st.st_mode & S_ISGID) && owner(buf) == 0) id[EGID] = id[SGID] = 0;
     char *state = __builtin_alloca(2 * n + 460); put_state(state, guest, buf, id, mask);
-    if (first) state[7 + 60 + 0] = state[7 + 60];
-    if (first) { char *f = state + 67; while (*f != ':') f++; f[1] = '0'; }
-    int k = 0; ev[k++] = state; for (int i = 0; i < envc; i++) if (!after(envp[i], "NIXBOX=")) ev[k++] = envp[i]; ev[k] = 0;
+    if (first) state[7 + 10 * IDS + 0] = state[7 + 10 * IDS];
+    if (first) { char *f = state + 7 + 10 * IDS; while (*f != ':') f++; f[1] = '0'; }
+    int k = 0; ev[k++] = state; for (int i = 0; i < envc; i++) if (!after(envp[i], "NIXBOX=")) ev[k++] = envp[i];
+    if (after(guest, "/usr/lib/systemd/systemd")) ev[k++] = "LD_PRELOAD=/usr/lib/nixbox/libmanager.so"; ev[k] = 0;
     if (S.debug) logline("exec", guest, 0);
     // A child of vfork shares our memory and cannot give its stack back once it is another program: the kernel clears this word then
     u32 *slot = my_slot(); long old = 0; if (slot) { if (SC(__NR_prctl, 40 /* PR_GET_TID_ADDRESS */, &old)) old = 0; SC(__NR_set_tid_address, slot); }
@@ -283,6 +292,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         if (nr == __NR_openat2) { const struct open_how *w = (void *)a[2]; fl = w->flags; mode = w->mode; }
         if (!(h = host_path(b, &d, (char *)a[1]))) return -ENAMETOOLONG;
         if ((r = camera_name(h)) >= 0) return camera_open(r, fl);
+        if ((r = cgroup_open(d, h, fl)) != -EOPNOTSUPP) return r;
         r = SC(__NR_openat, d, h, fl, mode);
         if (r == -ENOENT && !(fl & O_CREAT) && !after(h, "/sys/")) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_openat, AT_FDCWD, c, fl, mode); return r; }
         if (r == -EACCES || r == -ENOENT && after(h, "/sys/")) {
@@ -313,6 +323,8 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         r = SC(__NR_statx, d, h, a[2], a[3], st);
         if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_statx, AT_FDCWD, c, a[2], a[3], st); }
         if (r == 0 && camera_name(h) >= 0) { st->stx_mode = S_IFCHR | 0666; st->stx_rdev_major = 81; st->stx_rdev_minor = 0x40 + camera_name(h); st->stx_size = 0; }
+        static const char *const mounts[] = { "/proc", "/sys", "/dev", "/dev/shm", "/dev/pts", "/run", "/sys/fs/cgroup", 0 };     // as systemd wants them
+        if (r == 0) for (int i = 0; a[1] && mounts[i]; i++) if (streq((char *)a[1], mounts[i])) { st->stx_attributes |= 0x2000; st->stx_attributes_mask |= 0x2000; }
         if (r == 0 && foreign(st->stx_uid)) st->stx_uid = st->stx_gid = owner_at(d, h);
         return r;
     }
@@ -327,13 +339,14 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
     case __NR_readlinkat: {
         h = a[1] ? host_path(b, &d, (char *)a[1]) : ""; if (!h) return -ENAMETOOLONG;
         const char *g = (char *)a[1], *q = g ? after(g, "/proc/") : 0;
-        if (q && h == b) { const char *z = S.exe; int n = strlen(z); if (n > a[3]) n = a[3]; memcpy((void *)a[2], z, n); return n; }
+        const char *top = q ? root_of(g) : 0; if (top && !*top) { if (a[3]) *(char *)a[2] = '/'; return a[3] ? 1 : -EINVAL; }
+        if (q && !top && h == b && !after(b, "/proc/")) { const char *z = S.exe; int n = strlen(z); if (n > a[3]) n = a[3]; memcpy((void *)a[2], z, n); return n; }
         char t[PATHLEN]; r = SC(__NR_readlinkat, d, h, t, PATHLEN - 1);
         if (r == -ENOENT && h != t) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_readlinkat, AT_FDCWD, c, t, PATHLEN - 1); }
         if (r < 0) return r;
         t[r] = 0;
         if (q && r > 0 && streq(t, S.loader)) {      // another process' program
-            const char *z = q; u64 pid = getnum(&z); char p[40], e[1200]; put(putnum(put(p, "/proc/"), pid), "/environ");
+            const char *z = q; u64 pid = getnum(&z); if (pid == 1) pid = init_pid(); char p[40], e[1200]; put(putnum(put(p, "/proc/"), pid), "/environ");
             long fd = SC(__NR_openat, AT_FDCWD, p, O_RDONLY | O_CLOEXEC);
             if (fd >= 0) { long n = SC(__NR_read, fd, e, sizeof e - 1); SC(__NR_close, fd); if (n > 0) { e[n] = 0; char *s = e; while (*s && *s != '\n') s++; if (*s) { char *f = ++s; while (*s && *s != '\n') s++; *s = 0; r = put(t, f) - t; } } }
         } else r = strip_root(t, r);
@@ -343,12 +356,12 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         char t[PATHLEN]; r = SC(__NR_getcwd, t, PATHLEN); if (r < 0) return r; r = strip_root(t, r - 1) + 1; if (r > a[1]) return -ERANGE; memcpy((void *)a[0], t, r); return r;
     }
 #define PATH_AT(i, dfd) (h = (d = (int)(dfd), host_path(b, &d, (char *)a[i])))
-    case __NR_mkdirat: if (!PATH_AT(1, a[0])) return -ENAMETOOLONG; return SC(nr, d, h, a[2]);
+    case __NR_mkdirat: if (!PATH_AT(1, a[0])) return -ENAMETOOLONG; r = SC(nr, d, h, a[2]); if (!r) cgroup_made(d, h); return r;
     case __NR_mknodat:
         if (!PATH_AT(1, a[0])) return -ENAMETOOLONG;
         if ((a[2] & S_IFMT) == S_IFCHR || (a[2] & S_IFMT) == S_IFBLK) return S.id[EUID] ? -EPERM : SC(nr, d, h, S_IFREG | a[2] & 0777, 0);
         return SC(nr, d, h, a[2], a[3]);
-    case __NR_unlinkat: if (!PATH_AT(1, a[0])) return -ENAMETOOLONG; return SC(nr, d, h, a[2]);
+    case __NR_unlinkat: if (!PATH_AT(1, a[0])) return -ENAMETOOLONG; if ((a[2] & AT_REMOVEDIR) && (r = cgroup_remove(d, h)) != -EOPNOTSUPP) return r; return SC(nr, d, h, a[2]);
     case __NR_symlinkat: {
         char t[PATHLEN]; const char *g = (char *)a[0]; d = (int)a[1]; if (!(h = host_path(b, &d, (char *)a[2]))) return -ENAMETOOLONG;
         if (g[0] == '/' && !inside(g, S.root) && !inside(g, S.real) && strlen(g) + S.rootlen < PATHLEN) { put(put(t, S.root), g); g = t; }
@@ -364,7 +377,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
     }
     case __NR_fchmodat: case __NR_fchmodat2:
         if (!PATH_AT(1, a[0])) return -ENAMETOOLONG;
-        if (nr == __NR_fchmodat2 && (a[3] & AT_EMPTY_PATH) && !*h) return SC(__NR_fchmod, d, a[2]);
+        if (nr == __NR_fchmodat2 && (a[3] & AT_EMPTY_PATH) && !*h) { char l[40]; putnum(put(l, "/proc/self/fd/"), d); return SC(__NR_fchmodat, AT_FDCWD, l, a[2]); }
         if (nr == __NR_fchmodat2 && (a[3] & AT_SYMLINK_NOFOLLOW)) { struct stat st; r = SC(__NR_newfstatat, d, h, &st, AT_SYMLINK_NOFOLLOW); if (r) return r; if ((st.st_mode & S_IFMT) == S_IFLNK) return -EOPNOTSUPP; }
         return SC(__NR_fchmodat, d, h, a[2]);
     case __NR_fchownat: { struct stat st; if (!PATH_AT(1, a[0])) return -ENAMETOOLONG; r = SC(__NR_newfstatat, d, h, &st, a[4] & (AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)); return r ? r : S.id[EUID] && (int)a[2] != -1 && a[2] != S.id[EUID] ? -EPERM : 0; }
@@ -373,9 +386,12 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
     case __NR_inotify_add_watch: d = AT_FDCWD; if (!(h = host_path(b, &d, (char *)a[1]))) return -ENAMETOOLONG; return SC(nr, a[0], h, a[2]);
     case __NR_truncate: case __NR_statfs: case __NR_chdir: case __NR_setxattr: case __NR_lsetxattr: case __NR_getxattr: case __NR_lgetxattr:
     case __NR_listxattr: case __NR_llistxattr: case __NR_removexattr: case __NR_lremovexattr:
-        d = AT_FDCWD; if (!(h = host_path(b, &d, (char *)a[0]))) return -ENAMETOOLONG; r = SC(nr, h, a[1], a[2], a[3], a[4]);
+        d = AT_FDCWD; if (!(h = host_path(b, &d, (char *)a[0]))) return -ENAMETOOLONG; r = SC(nr, h, a[1], a[2], a[3], a[4]); if (nr == __NR_statfs && !r) cgroup_statfs(0, h, (void *)a[1]);
         if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(nr, c, a[1], a[2], a[3], a[4]); }
         return r;
+    case __NR_fsopen: return -EPERM;      // as for any user; systemd then does without
+    case __NR_getppid: r = SC(nr); return r == init_pid() ? 1 : r;
+    case __NR_fstatfs: r = SC(nr, a[0], a[1]); if (!r) cgroup_statfs(a[0], 0, (void *)a[1]); return r;
     case __NR_chroot: return S.id[EUID] ? -EPERM : 0;      // sshd shuts itself in an empty directory
     case __NR_execve: return do_exec(AT_FDCWD, (char *)a[0], (char **)a[1], (char **)a[2], 0, uc->uc_sigmask.sig[0]);
     case __NR_execveat: return do_exec(a[0], (char *)a[1], (char **)a[2], (char **)a[3], a[4], uc->uc_sigmask.sig[0]);
@@ -468,7 +484,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         if (l->m.name) { int n = sock_addr(&l->u, l->m.name, l->m.namelen, &t); if (n < 0) return n; if (n) { l->m.name = &l->u; l->m.namelen = n; } }
         if (l->m.control && l->m.controllen >= 16 && l->m.controllen <= sizeof l->c) {   // credentials have to be the real ones
             memcpy(l->c, l->m.control, l->m.controllen); int hit = 0;
-            for (u64 o = 0; o + 16 <= l->m.controllen;) { struct cmsg_ *g = (void *)(l->c + o); if (g->len < 16) break; if (g->level == SOL_SOCKET_ && g->type == 2) { struct ucred_ *q = (void *)(g + 1); q->uid = q->gid = S.appuid; hit = 1; } o += (g->len + 7) & ~7ul; }
+            for (u64 o = 0; o + 16 <= l->m.controllen;) { struct cmsg_ *g = (void *)(l->c + o); if (g->len < 16) break; if (g->level == SOL_SOCKET_ && g->type == 2) { struct ucred_ *q = (void *)(g + 1); q->uid = q->gid = S.appuid; if (q->pid == 1) q->pid = SC(__NR_getpid); hit = 1; } o += (g->len + 7) & ~7ul; }
             if (hit) l->m.control = l->c;
         }
         l->close = t; return later(l, 1, nr, a[0], (long)&l->m, a[2], 0, 0, 0);
@@ -534,7 +550,7 @@ static const u16 always[] = {
     __NR_accept, __NR_clone3 /* it can take our signal handler away; glibc goes back to clone */,
     __NR_openat, __NR_openat2, __NR_newfstatat, __NR_fstat, __NR_statx, __NR_faccessat, __NR_faccessat2, __NR_readlinkat, __NR_getcwd, __NR_mkdirat, __NR_mknodat,
     __NR_unlinkat, __NR_symlinkat, __NR_linkat, __NR_renameat, __NR_renameat2, __NR_fchmodat, __NR_fchmodat2, __NR_fchownat, __NR_fchown, __NR_utimensat, __NR_inotify_add_watch,
-    __NR_truncate, __NR_statfs, __NR_chdir, __NR_setxattr, __NR_lsetxattr, __NR_getxattr, __NR_lgetxattr, __NR_listxattr, __NR_llistxattr, __NR_removexattr, __NR_lremovexattr,
+    __NR_truncate, __NR_statfs, __NR_fstatfs, __NR_getppid, __NR_chdir, __NR_setxattr, __NR_lsetxattr, __NR_getxattr, __NR_lgetxattr, __NR_listxattr, __NR_llistxattr, __NR_removexattr, __NR_lremovexattr,
     __NR_chroot, __NR_execve, __NR_execveat, __NR_getuid, __NR_geteuid, __NR_getgid, __NR_getegid, __NR_getresuid, __NR_getresgid, __NR_setuid, __NR_setreuid, __NR_setresuid,
     __NR_setgid, __NR_setregid, __NR_setresgid, __NR_setfsuid, __NR_setfsgid, __NR_getgroups, __NR_setgroups, __NR_capget, __NR_capset, __NR_seccomp, __NR_uname, __NR_sethostname, __NR_setdomainname,
     __NR_mount, __NR_umount2, __NR_pivot_root, __NR_unshare, __NR_setns, __NR_rt_sigprocmask, __NR_rt_sigaction, __NR_rt_sigsuspend, __NR_bind, __NR_connect, __NR_sendmsg, __NR_getsockname, __NR_getpeername,

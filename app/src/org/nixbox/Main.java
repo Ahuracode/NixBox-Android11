@@ -28,7 +28,7 @@ public class Main extends Activity implements SurfaceHolder.Callback {
         if (!Environment.isExternalStorageManager() && !getPreferences(0).getBoolean("asked", false)) { getPreferences(0).edit().putBoolean("asked", true).apply(); try { startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))); } catch (ActivityNotFoundException e) { } }
     }
     private void hideBars() { WindowInsetsController c = getWindow().getInsetsController(); if (c != null) { c.hide(WindowInsets.Type.systemBars()); c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); } }
-    @Override public void onWindowFocusChanged(boolean f) { if (f) hideBars(); }
+    @Override public void onWindowFocusChanged(boolean f) { if (f) { hideBars(); Clip.give(this); view.postDelayed(() -> Clip.give(this), 400); } }
     private void toggleKeyboard() { InputMethodManager m = getSystemService(InputMethodManager.class); WindowInsets i = view.getRootWindowInsets(); if (i != null && i.isVisible(WindowInsets.Type.ime())) m.hideSoftInputFromWindow(view.getWindowToken(), 0); else { view.requestFocus(); m.showSoftInput(view, 0); } }
     @Override public void surfaceCreated(SurfaceHolder h) { }
     @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) { Native.surface(h.getSurface(), w, ht, (int) (fastest() * 1000)); }

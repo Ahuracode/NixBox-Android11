@@ -50,6 +50,7 @@ public class Box extends Service {
             for (String f : new String[] { "speaker", "mic-wanted" }) { File p = new File(r + "/run/nixbox/" + f); if (!p.exists()) Os.mkfifo(p.getPath(), 0600); }
             for (String f : new String[] { "video0", "video1" }) new File(r + "/dev/" + f).createNewFile();
             if (!Native.listen(r + "/run/nixbox/display")) throw new IOException("cannot listen for the desktop");
+            Clip.start(getApplicationContext(), r);
             new Thread(() -> speaker(r), "speaker").start(); new Thread(() -> mic(r), "mic").start(); new Thread(new Cameras(this, r), "cameras").start();
             ProcessBuilder b = new ProcessBuilder(lib("nixbox"), r, "0", "/", "/usr/lib/nixbox/init"); b.redirectErrorStream(true); b.environment().clear();
             b.environment().put("NIXBOX_DPI", "" + getResources().getDisplayMetrics().densityDpi); if (new File(r, "debug").exists()) b.environment().put("NIXBOX_DEBUG", "1");

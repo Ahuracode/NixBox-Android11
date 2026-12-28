@@ -1,12 +1,18 @@
 #!/bin/bash
-# Starts the system; the app runs it as root. It stays until the app ends it.
+# Prepares the system and becomes systemd; the app runs it as root. It stays until the app ends it.
 export PATH=/usr/local/bin:/usr/bin HOME=/root LANG=C.UTF-8; unset LD_PRELOAD ANDROID_DATA ANDROID_ROOT TMPDIR
-L=/var/log/nixbox; mkdir -p $L /run/{user/1000,nixbox,dbus} /tmp/.X11-unix /tmp/.ICE-unix /dev/shm
-rm -rf /tmp/.X0-lock /tmp/.X11-unix/* /run/user/1000/* /run/dbus/* /run/sshd.pid /dev/shm/.sysv-* /dev/shm/pulse-*
-chmod 700 /run/user/1000; chmod 1777 /tmp /tmp/.X11-unix /dev/shm; echo $$ > /run/nixbox/init.pid
+L=/var/log/nixbox; mkdir -p $L /run/nixbox
+rm -rf /tmp/.X0-lock /tmp/.X11-unix /dev/shm/.sysv-* /dev/shm/pulse-* /run/nixbox/{cgroup,cgid,env,mic}
+chmod -R u+rwX /run/systemd /run/user 2>/dev/null; find /run -mindepth 1 -maxdepth 1 ! -name nixbox -exec rm -rf {} +       # it is on the disk here, and has to start empty
+mkdir -p /run/{user/1000,dbus,lock,nixbox/cgroup,nixbox/cgid} /tmp/.X11-unix /tmp/.ICE-unix /dev/shm; chown 1000:1000 /run/user/1000
+chmod 700 /run/user/1000; chmod 1777 /tmp /tmp/.X11-unix /tmp/.ICE-unix /dev/shm; echo $$ > /run/nixbox/init.pid
+(cd /run/nixbox/cgroup; : > p; mv p cgroup.procs; : > cgroup.controllers; : > cgroup.subtree_control; printf 'populated 1\nfrozen 0\n' > cgroup.events)
 [ -e /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 [ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
-/usr/bin/sshd -E $L/sshd.log
-dbus-daemon --system --fork --nopidfile 2>$L/dbus-system.log
-[ -z "$NIXBOX_NO_DESKTOP" ] && exec setpriv --reuid 1000 --regid 1000 --clear-groups env HOME=/home/nixbox USER=nixbox LOGNAME=nixbox SHELL=/bin/bash /usr/lib/nixbox/session
-exec sleep infinity
+echo "NIXBOX_DPI=${NIXBOX_DPI:-160}" > /run/nixbox/env
+# The console: what systemd says before its journal runs ends in boot.log
+rm -f /dev/console /dev/kmsg; script -qfc 'ln -s "$(tty)" /dev/console; exec sleep infinity' $L/boot.log </dev/null >/dev/null 2>&1 &
+for i in {1..100}; do [ -e /dev/console ] && break; sleep 0.02; done
+export container=nixbox; unset NIXBOX_DPI
+[ -z "$NIXBOX_NO_DESKTOP" ] || set -- --unit=multi-user.target
+exec /usr/lib/systemd/systemd --system --show-status=no "$@"

@@ -3,7 +3,7 @@
 . /etc/profile.d/nixbox.sh; L=/var/log/nixbox; cd ~
 rm -f /run/nixbox/mic $L/pulse.log   # PulseAudio makes this one itself
 for f in speaker mic-wanted; do [ -p /run/nixbox/$f ] || mkfifo /run/nixbox/$f; done
-dbus-daemon --session --address=$DBUS_SESSION_BUS_ADDRESS --fork --nopidfile 2>$L/dbus.log
+[ -S /run/user/1000/bus ] || dbus-daemon --session --address=$DBUS_SESSION_BUS_ADDRESS --fork --nopidfile 2>$L/dbus.log
 pulseaudio -n -F /etc/pulse/nixbox.pa --daemonize=no --exit-idle-time=-1 --disable-shm=yes --log-target=file:$L/pulse.log 2>/dev/null &
 # The app turns the microphone on only while a program records
 { sleep 2; on=0; while read -r _; do n=0; pactl list short source-outputs | grep -q . && n=1; [ $n = $on ] || { on=$n; echo -n $n; }; done < <(echo; exec pactl subscribe 2>/dev/null | grep --line-buffered source-output); } > /run/nixbox/mic-wanted &
@@ -14,7 +14,8 @@ while [ $fails -lt 3 ]; do
     x=$!
     for i in {1..100}; do [ -S /tmp/.X11-unix/X0 ] && break; sleep 0.05; done
     XDG_CURRENT_DESKTOP=Aurora XDG_SESSION_TYPE=x11 setsid aurora-wm-session >$L/wm.log 2>&1 &
-    w=$!; wait $x; kill -- -$w 2>/dev/null
+    w=$!; /usr/lib/nixbox/clipboard 2>/dev/null &
+    wait $x; kill -- -$w 2>/dev/null
     if [ $((SECONDS - began)) -lt 10 ]; then fails=$((fails + 1)); else fails=0; fi; sleep 1
 done
 echo "The desktop ended three times within seconds; see $L/Xorg.log and xorg.out"

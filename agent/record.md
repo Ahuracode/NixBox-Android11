@@ -16,3 +16,14 @@ What did not help or was not the cause: TU_DEBUG=sysmem (91 against 93 fps); the
 clock with uclamp (Android refuses it). The dips are probably the CPU governor: cores go down to 691 MHz during play. Not proven.
 
 Load in the game: Chromium about 2 cores in all (105+65+33+10%), Xorg 19%, app 11%, pulseaudio 11%; 5.4 of 11.4 GB used on the whole phone.
+
+# 2026-12-28: systemd, Aurora 0.6.7, clipboard, rotation (same phone, files put into the installed root; no fresh image built)
+
+| Check | Result |
+|---|---|
+| tests/phone.sh | 24 of 24, with the new systemd, journal, sudo and clipboard checks |
+| tests/gpu.sh | all pass, glxgears 120.3 fps at 42% of one CPU |
+| tests/rotate.sh | 3 of 3; before, X changed its mode but kept the root window at the old size |
+| systemd | start, stop, restart after kill -9, systemd-run, user manager; system start 1.06 s |
+| sudo | 14-25 s with dbus-broker (its activation asks polkit, which it would have to start itself), about 35 ms with dbus-daemon |
+| Clipboard | text both ways, also copied with NixBox in the background; PNG of 3 MB from Linux byte for byte; a built-in Android picture to Linux. Not tried: a picture from another app, pasting a Linux picture into one |

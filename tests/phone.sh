@@ -22,4 +22,10 @@ has sound "$(pactl list short sinks 2>&1)" speaker
 has mic "$(pactl list short sources 2>&1)" mic
 has notice "$(bash -ic true 2>/dev/null)" 'pkg i'
 has python-free "$(pacman -Q python 2>&1)" 'not found'
+ok systemd "$(systemctl is-system-running 2>&1)" running
+ok systemd-user "$(systemctl --user is-system-running 2>&1)" running
+ok systemd-run "$(sudo -n timeout 20 systemd-run --wait --pipe -q echo hi 2>&1)" hi
+has journal "$(sudo -n journalctl -b -n 3 --no-pager 2>&1)" 'nixbox'
+s=$(date +%s%N); sudo -n true; ok sudo-fast "$(( ($(date +%s%N) - s) / 1000000 < 1000 ))" 1
+has clipboard "$(pgrep -a clipboard)" nixbox/clipboard
 T

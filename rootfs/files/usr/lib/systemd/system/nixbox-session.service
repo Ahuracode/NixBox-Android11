@@ -1,0 +1,16 @@
+[Unit]
+Description=Desktop of NixBox: X, sound and Aurora
+Wants=user@1000.service
+After=user@1000.service systemd-user-sessions.service dbus.service
+
+[Service]
+User=nixbox
+WorkingDirectory=/home/nixbox
+Environment=HOME=/home/nixbox USER=nixbox LOGNAME=nixbox SHELL=/bin/bash
+EnvironmentFile=-/run/nixbox/env
+ExecStart=/usr/lib/nixbox/session
+Slice=user-1000.slice
+TimeoutStopSec=5
+
+[Install]
+WantedBy=graphical.target
