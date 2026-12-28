@@ -40,8 +40,8 @@ WebGL Aquarium, canvas 1024x1024, frames a second over 4 s, Chromium on Linux an
 
 | Fish | Linux | Android |
 |---|---|---|
-| 10000 | 31, 31, 35 | 46, 45, 55 (one tab open) |
-| 30000 | 13.3, 13.4, 14.8 | 8.6, 8.5, 9.0 (one tab open) |
+| 10000 | 32, 31, 35 | 46, 45, 52; 55 with only this tab open |
+| 30000 | 13.3, 13.4, 14.8 | 8.6, 8.5, 8.7; 9.0 with only this tab open |
 
 Not the final comparison: without battery saver Android once reached 14 at 30000 fish. To be repeated while charging.
 
