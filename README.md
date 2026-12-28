@@ -42,7 +42,7 @@ tested only by forcing it on a Snapdragon phone, not on a phone of another maker
 
 ## Speed
 
-[Video, one minute](https://github.com/ecooxai/nixbox/releases/download/v0.2.0/nixbox.mp4): desktop, Blender and the two comparisons below.
+[Video, one minute](https://github.com/ecooxai/nixbox/releases/download/v0.2.0/nixbox.mp4): opening the app (a drawn animation), then recordings of the desktop, Blender and the two comparisons below.
 
 Measured on one phone (Snapdragon SM7435, Adreno 710, charging), Chromium in NixBox against Chrome Dev on Android, pictures a second:
 
