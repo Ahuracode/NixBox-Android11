@@ -1,6 +1,13 @@
 #!/bin/bash
 # The desktop of the user: X, sound and the window manager.
 . /etc/profile.d/nixbox.sh; L=/var/log/nixbox; cd ~
+# Where Mesa counts the GPU time of all programs
+rm -f /dev/shm/nixbox-gpu; [ "$NIXBOX_GPU" != kgsl ] || { head -c 4096 /dev/zero > /dev/shm/nixbox-gpu; chmod 666 /dev/shm/nixbox-gpu; }
+# Chromium's switches for this GPU, unless the user has made the file their own
+f=.config/chromium-flags.conf; if [ ! -e $f ] || head -1 $f | grep -qE "^# (NixBox writes this file|Chromium on the phone's GPU)"; then mkdir -p .config; cat /usr/lib/nixbox/chromium/${NIXBOX_GPU:-kgsl} > $f; fi
+# What opens with the desktop: a script of the user, made once by this edition
+A=.config/nixbox/autostart; [ -e $A ] || { mkdir -p .config/nixbox; cp /usr/lib/nixbox/autostart $A 2>/dev/null; }
+[ ! -s $A ] || (for i in {1..100}; do pgrep -x aurora-wm >/dev/null && break; sleep 0.1; done; sleep 0.5; exec setsid bash $A) >$L/autostart.log 2>&1 &
 rm -f /run/nixbox/mic $L/pulse.log   # PulseAudio makes this one itself
 for f in speaker mic-wanted; do [ -p /run/nixbox/$f ] || mkfifo /run/nixbox/$f; done
 [ -S /run/user/1000/bus ] || dbus-daemon --session --address=$DBUS_SESSION_BUS_ADDRESS --fork --nopidfile 2>$L/dbus.log

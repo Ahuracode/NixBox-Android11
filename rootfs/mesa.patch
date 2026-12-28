@@ -1,0 +1,2695 @@
+diff --git a/meson.build b/meson.build
+index 7fe7b53..81f9d37 100644
+--- a/meson.build
++++ b/meson.build
+@@ -334,7 +334,7 @@ if freedreno_kmds.length() != 0 and freedreno_kmds != [ 'msm' ] and with_freedre
+   else
+     # If DRM support isn't needed, we can get rid of it since linking
+     # to libdrm can be a potential compatibility hazard.
+-    system_has_kms_drm = false
++    system_has_kms_drm = true
+   endif
+ endif
+ 
+diff --git a/src/compiler/nir/nir_opt_dce.c b/src/compiler/nir/nir_opt_dce.c
+index b83133a..5c0989b 100644
+--- a/src/compiler/nir/nir_opt_dce.c
++++ b/src/compiler/nir/nir_opt_dce.c
+@@ -59,7 +59,7 @@ mark_src_live(const nir_src *src, BITSET_WORD *defs_live)
+ static bool
+ mark_live_cb(nir_src *src, void *defs_live)
+ {
+-   mark_src_live(src, defs_live);
++   BITSET_SET((BITSET_WORD *)defs_live, src->ssa->index);
+    return true;
+ }
+ 
+@@ -136,15 +136,39 @@ dce_block(nir_block *block, BITSET_WORD *defs_live, struct loop_state *loop,
+    bool progress = false;
+    bool phis_changed = false;
+    nir_foreach_instr_reverse_safe(instr, block) {
+-      bool live = is_live(defs_live, instr);
+-      if (live) {
+-         if (instr->type == nir_instr_type_phi) {
+-            nir_foreach_phi_src(src, nir_instr_as_phi(instr)) {
+-               phis_changed |= mark_src_live(&src->src, defs_live) &&
+-                               src->pred != loop->preheader;
++      bool live;
++      if (likely(instr->type == nir_instr_type_alu)) {
++         nir_alu_instr *alu = nir_instr_as_alu(instr);
++         live = BITSET_TEST(defs_live, alu->def.index);
++         if (live) {
++            unsigned num_srcs = nir_op_infos[alu->op].num_inputs;
++            for (unsigned i = 0; i < num_srcs; i++)
++               BITSET_SET(defs_live, alu->src[i].src.ssa->index);
++         }
++      } else if (instr->type == nir_instr_type_intrinsic) {
++         nir_intrinsic_instr *intrin = nir_instr_as_intrinsic(instr);
++         const nir_intrinsic_info *info = &nir_intrinsic_infos[intrin->intrinsic];
++         live = !(info->flags & NIR_INTRINSIC_CAN_ELIMINATE) ||
++                (info->has_dest && BITSET_TEST(defs_live, intrin->def.index));
++         if (live) {
++            for (unsigned i = 0; i < info->num_srcs; i++)
++               BITSET_SET(defs_live, intrin->src[i].ssa->index);
++         }
++      } else if (instr->type == nir_instr_type_load_const) {
++         live = BITSET_TEST(defs_live, nir_instr_as_load_const(instr)->def.index);
++      } else if (instr->type == nir_instr_type_undef) {
++         live = BITSET_TEST(defs_live, nir_instr_as_undef(instr)->def.index);
++      } else {
++         live = is_live(defs_live, instr);
++         if (live) {
++            if (instr->type == nir_instr_type_phi) {
++               nir_foreach_phi_src(src, nir_instr_as_phi(instr)) {
++                  phis_changed |= mark_src_live(&src->src, defs_live) &&
++                                  src->pred != loop->preheader;
++               }
++            } else {
++               nir_foreach_src(instr, mark_live_cb, defs_live);
+             }
+-         } else {
+-            nir_foreach_src(instr, mark_live_cb, defs_live);
+          }
+       }
+ 
+diff --git a/src/compiler/nir/nir_range_analysis.c b/src/compiler/nir/nir_range_analysis.c
+index 35c445e..9012dab 100644
+--- a/src/compiler/nir/nir_range_analysis.c
++++ b/src/compiler/nir/nir_range_analysis.c
+@@ -1462,6 +1462,48 @@ nir_invalidate_fp_analysis_state(nir_fp_analysis_state *state)
+    state->max = -1;
+ }
+ 
++void
++nir_invalidate_fp_analysis_def(nir_fp_analysis_state *state, nir_def *def)
++{
++   uint32_t needed = state->impl->ssa_alloc + 2;
++   if (needed > state->size) {
++      uint32_t old_words = BITSET_WORDS(state->size);
++      uint32_t new_size = needed + needed / 4u;
++      uint32_t new_words = BITSET_WORDS(new_size);
++
++      state->arr = realloc(state->arr, new_size * sizeof(uint16_t));
++      state->bitset = realloc(state->bitset, new_words * sizeof(BITSET_WORD));
++      memset(state->bitset + old_words, 0,
++             (new_words - old_words) * sizeof(BITSET_WORD));
++      state->size = new_size;
++   }
++
++   if (state->max < 0 || def->index > (uint32_t)state->max ||
++       !BITSET_TEST(state->bitset, def->index))
++      return;
++
++   nir_def *stack_buf[64];
++   struct util_dynarray stack;
++   util_dynarray_init_from_stack(&stack, stack_buf, sizeof(stack_buf));
++
++   BITSET_CLEAR(state->bitset, def->index);
++   util_dynarray_append(&stack, def);
++
++   while (stack.size) {
++      nir_def *cur = util_dynarray_pop(&stack, nir_def *);
++      nir_foreach_use(use_src, cur) {
++         nir_def *use_def = nir_instr_def(nir_src_use_instr(use_src));
++         if (use_def && use_def->index <= (uint32_t)state->max &&
++             BITSET_TEST(state->bitset, use_def->index)) {
++            BITSET_CLEAR(state->bitset, use_def->index);
++            util_dynarray_append(&stack, use_def);
++         }
++      }
++   }
++
++   util_dynarray_fini(&stack);
++}
++
+ void
+ nir_free_fp_analysis_state(nir_fp_analysis_state *state)
+ {
+diff --git a/src/compiler/nir/nir_range_analysis.h b/src/compiler/nir/nir_range_analysis.h
+index ed62d7a..52b9492 100644
+--- a/src/compiler/nir/nir_range_analysis.h
++++ b/src/compiler/nir/nir_range_analysis.h
+@@ -39,6 +39,7 @@ typedef struct {
+ 
+ nir_fp_analysis_state nir_create_fp_analysis_state(nir_function_impl *impl);
+ void nir_invalidate_fp_analysis_state(nir_fp_analysis_state *state);
++void nir_invalidate_fp_analysis_def(nir_fp_analysis_state *state, nir_def *def);
+ void nir_free_fp_analysis_state(nir_fp_analysis_state *state);
+ 
+ enum fp_class_bit {
+diff --git a/src/compiler/nir/nir_search.c b/src/compiler/nir/nir_search.c
+index b4443cd..56ba275 100644
+--- a/src/compiler/nir/nir_search.c
++++ b/src/compiler/nir/nir_search.c
+@@ -203,6 +203,11 @@ match_value(const nir_algebraic_table *table,
+ {
+    uint8_t new_swizzle[NIR_MAX_VEC_COMPONENTS];
+ 
++   /* If the value has a specific bit size and it doesn't match, bail */
++   if (value->bit_size > 0 &&
++       nir_src_bit_size(instr->src[src].src) != value->bit_size)
++      return false;
++
+    /* If the source is an explicitly sized source, then we need to reset
+     * both the number of components and the swizzle.
+     */
+@@ -211,13 +216,12 @@ match_value(const nir_algebraic_table *table,
+       swizzle = identity_swizzle;
+    }
+ 
+-   for (unsigned i = 0; i < num_components; ++i)
+-      new_swizzle[i] = instr->src[src].swizzle[swizzle[i]];
+-
+-   /* If the value has a specific bit size and it doesn't match, bail */
+-   if (value->bit_size > 0 &&
+-       nir_src_bit_size(instr->src[src].src) != value->bit_size)
+-      return false;
++   if (num_components == 1) {
++      new_swizzle[0] = instr->src[src].swizzle[swizzle[0]];
++   } else {
++      for (unsigned i = 0; i < num_components; ++i)
++         new_swizzle[i] = instr->src[src].swizzle[swizzle[i]];
++   }
+ 
+    switch (value->type) {
+    case nir_search_value_expression:
+@@ -236,22 +240,40 @@ match_value(const nir_algebraic_table *table,
+           !nir_src_is_const(instr->src[src].src))
+          return false;
+ 
+-      if (var->cond_index != -1 && !table->variable_cond[var->cond_index](state->state, instr,
+-                                                                          src, num_components, new_swizzle))
+-         return false;
+-
+       if (state->variables_seen & (1 << var->variable)) {
+          if (state->variables[var->variable].src.ssa != instr->src[src].src.ssa)
+             return false;
+ 
+-         return !memcmp(state->variables[var->variable].swizzle, new_swizzle, num_components);
++         if (num_components == 1) {
++            if (state->variables[var->variable].swizzle[0] != new_swizzle[0])
++               return false;
++         } else if (memcmp(state->variables[var->variable].swizzle, new_swizzle, num_components)) {
++            return false;
++         }
++
++         if (var->cond_index != -1 &&
++             !table->variable_cond[var->cond_index](state->state, instr,
++                                                    src, num_components, new_swizzle))
++            return false;
++
++         return true;
+       } else {
++         if (var->cond_index != -1 &&
++             !table->variable_cond[var->cond_index](state->state, instr,
++                                                    src, num_components, new_swizzle))
++            return false;
++
+          state->variables_seen |= (1 << var->variable);
+          nir_alu_src *dst = &state->variables[var->variable];
+          dst->src = instr->src[src].src;
+ 
+-         memcpy(dst->swizzle, new_swizzle, num_components);
+-         memset(dst->swizzle + num_components, 0, NIR_MAX_VEC_COMPONENTS - num_components);
++         if (num_components == 1) {
++            dst->swizzle[0] = new_swizzle[0];
++            memset(dst->swizzle + 1, 0, NIR_MAX_VEC_COMPONENTS - 1);
++         } else {
++            memcpy(dst->swizzle, new_swizzle, num_components);
++            memset(dst->swizzle + num_components, 0, NIR_MAX_VEC_COMPONENTS - num_components);
++         }
+ 
+          return true;
+       }
+@@ -617,8 +639,9 @@ static void
+ nir_algebraic_update_automaton(nir_instr *new_instr,
+                                nir_instr_worklist *algebraic_worklist,
+                                struct util_dynarray *states,
+-                               const struct per_op_table *pass_op_table)
++                               const nir_algebraic_table *table)
+ {
++   const struct per_op_table *pass_op_table = table->pass_op_table;
+ 
+    nir_instr_worklist automaton_worklist;
+    nir_instr_worklist_init(&automaton_worklist);
+@@ -727,6 +750,11 @@ nir_replace_instr(nir_builder *build, nir_alu_instr *instr,
+                                      instr->def.bit_size,
+                                      &state, &instr->instr);
+ 
++   /* Invalidate only cached fp_class entries depending on instr->def while its
++    * use list is still intact, and ensure table capacity for newly added defs.
++    */
++   nir_invalidate_fp_analysis_def(search_state->range_ht, &instr->def);
++
+    /* Note that NIR builder will elide the MOV if it's a no-op, which may
+     * allow more work to be done in a single pass through algebraic.
+     */
+@@ -739,7 +767,7 @@ nir_replace_instr(nir_builder *build, nir_alu_instr *instr,
+ 
+    /* Recurse through the uses updating the automaton's state. */
+    nir_algebraic_update_automaton(nir_def_instr(val.src.ssa), algebraic_worklist,
+-                                  states, table->pass_op_table);
++                                  states, table);
+ 
+    /* Nothing uses the instr any more, so drop it out of the program.  Note
+     * that the instr may be in the worklist still, so we can't free it
+@@ -828,7 +856,6 @@ nir_algebraic_instr(nir_builder *build, nir_instr *instr,
+           nir_replace_instr(build, alu, state, states, table,
+                             &table->values[xform->search].expression,
+                             &table->values[xform->replace].value, worklist, dead_instrs)) {
+-         nir_invalidate_fp_analysis_state(state->range_ht);
+          if (state->numlsb_ht->entries)
+             _mesa_hash_table_clear(state->numlsb_ht, NULL);
+          return true;
+diff --git a/src/egl/drivers/dri2/platform_x11.c b/src/egl/drivers/dri2/platform_x11.c
+index 292931c..495a6e6 100644
+--- a/src/egl/drivers/dri2/platform_x11.c
++++ b/src/egl/drivers/dri2/platform_x11.c
+@@ -1092,7 +1092,7 @@ platform_x11_finalize(_EGLDisplay *disp, bool force_zink)
+    if (!dri2_create_screen(disp))
+       return false;
+ 
+-   if (!dri2_setup_device(disp, disp->Options.ForceSoftware || force_zink)) {
++   if (!dri2_setup_device(disp, disp->Options.ForceSoftware || disp->Options.Zink)) {
+       _eglError(EGL_NOT_INITIALIZED, "DRI2: failed to setup EGLDevice");
+       return false;
+    }
+diff --git a/src/freedreno/ir3/ir3.c b/src/freedreno/ir3/ir3.c
+index 3c7c5f5..06f8157 100644
+--- a/src/freedreno/ir3/ir3.c
++++ b/src/freedreno/ir3/ir3.c
+@@ -1514,12 +1514,68 @@ ir3_lookup_array(struct ir3 *ir, unsigned id)
+    return NULL;
+ }
+ 
++static inline struct ir3_ssa_uses *
++ssa_uses_alloc(linear_ctx *lin, void *mem_ctx)
++{
++   struct ir3_ssa_uses *u = lin
++      ? linear_alloc_child(lin, sizeof(*u))
++      : ralloc(mem_ctx, struct ir3_ssa_uses);
++   u->count = 0;
++   u->cap = IR3_SSA_USES_INLINE;
++   u->data = u->inline_buf;
++   return u;
++}
++
++static inline void
++ssa_uses_push(void *mem_ctx, struct ir3_ssa_uses *u,
++              struct ir3_instruction *use)
++{
++   if (unlikely(u->count == u->cap)) {
++      unsigned new_cap = u->cap * 2;
++      struct ir3_instruction **new_data =
++         ralloc_array(mem_ctx, struct ir3_instruction *, new_cap);
++      memcpy(new_data, u->data, u->count * sizeof(*new_data));
++      u->data = new_data;
++      u->cap = new_cap;
++   }
++   u->data[u->count++] = use;
++}
++
++void
++ir3_ssa_uses_add(void *mem_ctx, struct ir3_instruction *def,
++                 struct ir3_instruction *use)
++{
++   struct ir3_ssa_uses *u = def->uses;
++   if (!u) {
++      u = ssa_uses_alloc(NULL, mem_ctx);
++      def->uses = u;
++   } else {
++      for (unsigned i = 0; i < u->count; i++) {
++         if (u->data[i] == use)
++            return;
++      }
++   }
++   ssa_uses_push(mem_ctx, u, use);
++}
++
++void
++ir3_ssa_uses_remove(struct ir3_instruction *def, struct ir3_instruction *use)
++{
++   struct ir3_ssa_uses *u = def->uses;
++   if (!u)
++      return;
++   for (unsigned i = 0; i < u->count; i++) {
++      if (u->data[i] == use) {
++         u->data[i] = u->data[--u->count];
++         return;
++      }
++   }
++}
++
+ void ir3_find_ssa_uses_for(struct ir3 *ir, void *mem_ctx, use_filter_cb filter)
+ {
+-   /* We could do this in a single pass if we can assume instructions
+-    * are always sorted.  Which currently might not always be true.
+-    * (In particular after ir3_group pass, but maybe other places.)
+-    */
++   linear_ctx *lin = linear_context(mem_ctx);
++
+    foreach_block (block, &ir->block_list)
+       foreach_instr (instr, &block->instr_list)
+          instr->uses = NULL;
+@@ -1529,9 +1585,14 @@ void ir3_find_ssa_uses_for(struct ir3 *ir, void *mem_ctx, use_filter_cb filter)
+          foreach_ssa_src_n (src, n, instr) {
+             if (!filter(instr, n))
+                continue;
+-            if (!src->uses)
+-               src->uses = _mesa_pointer_set_create(mem_ctx);
+-            _mesa_set_add(src->uses, instr);
++            struct ir3_ssa_uses *u = src->uses;
++            if (!u) {
++               u = ssa_uses_alloc(lin, mem_ctx);
++               src->uses = u;
++            } else if (u->count && u->data[u->count - 1] == instr) {
++               continue;
++            }
++            ssa_uses_push(mem_ctx, u, instr);
+          }
+       }
+    }
+diff --git a/src/freedreno/ir3/ir3.h b/src/freedreno/ir3/ir3.h
+index 390c7a3..d3f5b81 100644
+--- a/src/freedreno/ir3/ir3.h
++++ b/src/freedreno/ir3/ir3.h
+@@ -563,7 +563,7 @@ struct ir3_instruction {
+    /**
+     * Valid if pass calls ir3_find_ssa_uses().. see foreach_ssa_use()
+     */
+-   struct set *uses;
++   struct ir3_ssa_uses *uses;
+ 
+    int use_count; /* currently just updated/used by cp */
+ 
+@@ -1192,10 +1192,28 @@ ir3_instr_move_before_block(struct ir3_instruction *instr,
+    list_add(&instr->node, &block->instr_list);
+ }
+ 
++#define IR3_SSA_USES_INLINE 4
++struct ir3_ssa_uses {
++   unsigned count;
++   unsigned cap;
++   struct ir3_instruction **data;
++   struct ir3_instruction *inline_buf[IR3_SSA_USES_INLINE];
++};
++
+ typedef bool (*use_filter_cb)(struct ir3_instruction *use, unsigned src_n);
+ 
+ void ir3_find_ssa_uses(struct ir3 *ir, void *mem_ctx, bool falsedeps);
+ void ir3_find_ssa_uses_for(struct ir3 *ir, void *mem_ctx, use_filter_cb filter);
++void ir3_ssa_uses_add(void *mem_ctx, struct ir3_instruction *def,
++                      struct ir3_instruction *use);
++void ir3_ssa_uses_remove(struct ir3_instruction *def,
++                         struct ir3_instruction *use);
++
++static inline unsigned
++ir3_ssa_uses_count(const struct ir3_instruction *instr)
++{
++   return instr->uses ? instr->uses->count : 0;
++}
+ 
+ void ir3_set_dst_type(struct ir3_instruction *instr, bool half);
+ void ir3_fixup_src_type(struct ir3_instruction *instr);
+@@ -1218,12 +1236,11 @@ ir3_get_cond_for_nonzero_compare(struct ir3_instruction *instr);
+ 
+ bool ir3_supports_rpt(struct ir3_compiler *compiler, unsigned opc);
+ 
+-#include "util/set.h"
+ #define foreach_ssa_use(__use, __instr)                                        \
+-   for (struct ir3_instruction *__use = (void *)~0; __use && (__instr)->uses;  \
+-        __use = NULL)                                                          \
+-      set_foreach ((__instr)->uses, __entry)                                   \
+-         if ((__use = (void *)__entry->key))
++   for (struct ir3_instruction *__use,                                         \
++        **__use_p = (__instr)->uses ? (__instr)->uses->data : NULL,            \
++        **__use_end = __use_p ? __use_p + (__instr)->uses->count : NULL;       \
++        __use_p < __use_end && ((__use = *__use_p), true); __use_p++)
+ 
+ static inline uint32_t
+ reg_num(const struct ir3_register *reg)
+diff --git a/src/freedreno/ir3/ir3_cf.c b/src/freedreno/ir3/ir3_cf.c
+index e066162..11acacf 100644
+--- a/src/freedreno/ir3/ir3_cf.c
++++ b/src/freedreno/ir3/ir3_cf.c
+@@ -227,13 +227,46 @@ try_conversion_folding(struct ir3_instruction *conv,
+    return true;
+ }
+ 
++static bool
++is_marked_def_use(struct ir3_instruction *instr, unsigned src_n)
++{
++   return !__is_false_dep(instr, src_n) &&
++          (instr->srcs[src_n]->def->instr->flags & IR3_INSTR_MARK);
++}
++
+ bool
+ ir3_cf(struct ir3 *ir, struct ir3_shader_variant *so)
+ {
++   bool has_cand = false;
++
++   foreach_block (block, &ir->block_list) {
++      foreach_instr (instr, &block->instr_list) {
++         instr->flags &= ~IR3_INSTR_MARK;
++      }
++   }
++
++   foreach_block (block, &ir->block_list) {
++      foreach_instr (instr, &block->instr_list) {
++         if (instr->opc != OPC_MOV)
++            continue;
++         if ((instr->srcs[0]->flags & IR3_REG_SHARED) !=
++             (instr->dsts[0]->flags & IR3_REG_SHARED))
++            continue;
++         struct ir3_instruction *src = ssa(instr->srcs[0]);
++         if (src && is_alu(src)) {
++            src->flags |= IR3_INSTR_MARK;
++            has_cand = true;
++         }
++      }
++   }
++
++   if (!has_cand)
++      return false;
++
+    void *mem_ctx = ralloc_context(NULL);
+    bool progress = false;
+ 
+-   ir3_find_ssa_uses(ir, mem_ctx, false);
++   ir3_find_ssa_uses_for(ir, mem_ctx, is_marked_def_use);
+ 
+    foreach_block (block, &ir->block_list) {
+       foreach_instr (instr, &block->instr_list) {
+diff --git a/src/freedreno/ir3/ir3_compiler.c b/src/freedreno/ir3/ir3_compiler.c
+index 57004c6..cf90e33 100644
+--- a/src/freedreno/ir3/ir3_compiler.c
++++ b/src/freedreno/ir3/ir3_compiler.c
+@@ -292,6 +292,9 @@ ir3_compiler_create(struct fd_device *dev, const struct fd_dev_id *dev_id,
+          compiler->max_const_safe = 128;
+       }
+ 
++      if (compiler->gen == 7)
++         compiler->max_const_frag = 288;
++
+       /* TODO: implement clip+cull distances on earlier gen's */
+       compiler->has_clip_cull = true;
+ 
+diff --git a/src/freedreno/ir3/ir3_context.c b/src/freedreno/ir3/ir3_context.c
+index d1c5fad..67b47ee 100644
+--- a/src/freedreno/ir3/ir3_context.c
++++ b/src/freedreno/ir3/ir3_context.c
+@@ -82,12 +82,16 @@ ir3_context_init(struct ir3_compiler *compiler, struct ir3_shader *shader,
+     * nir_lower_locals_to_regs).  However, we want a final swing of a
+     * few passes to have a chance at optimizing the result.
+     */
++   bool has_vars = !exec_list_is_empty(&ctx->s->variables) ||
++                   !exec_list_is_empty(&nir_shader_get_entrypoint(ctx->s)->locals);
+    NIR_PASS(progress, ctx->s, ir3_nir_lower_imul);
+    while (progress) {
+       progress = false;
+       NIR_PASS(progress, ctx->s, nir_opt_algebraic);
+-      NIR_PASS(progress, ctx->s, nir_opt_copy_prop_vars);
+-      NIR_PASS(progress, ctx->s, nir_opt_dead_write_vars);
++      if (has_vars) {
++         NIR_PASS(progress, ctx->s, nir_opt_copy_prop_vars);
++         NIR_PASS(progress, ctx->s, nir_opt_dead_write_vars);
++      }
+       NIR_PASS(progress, ctx->s, nir_opt_dce);
+       NIR_PASS(progress, ctx->s, nir_opt_constant_folding);
+       needs_late_alg = true;
+diff --git a/src/freedreno/ir3/ir3_dce.c b/src/freedreno/ir3/ir3_dce.c
+index 025a5ae..a2ff616 100644
+--- a/src/freedreno/ir3/ir3_dce.c
++++ b/src/freedreno/ir3/ir3_dce.c
+@@ -26,10 +26,13 @@ mark_array_use(struct ir3_instruction *instr, struct ir3_register *reg)
+ }
+ 
+ static void
+-instr_dce(struct ir3_instruction *instr, bool falsedep)
++instr_dce(struct ir3_instruction *instr, bool falsedep, bool *saw_falsedep,
++          bool *saw_zero_wrmask)
+ {
+-   /* don't mark falsedep's as used, but otherwise process them normally: */
+-   if (!falsedep)
++   if (falsedep)
++      *saw_falsedep = true;
++   else
++      /* don't mark falsedep's as used, but otherwise process them normally: */
+       instr->flags &= ~IR3_INSTR_UNUSED;
+ 
+    if (ir3_instr_check_mark(instr))
+@@ -59,16 +62,18 @@ instr_dce(struct ir3_instruction *instr, bool falsedep)
+ 
+          if (!src_reg->wrmask) {
+             /* If no components are read, the def is unused. */
++            *saw_zero_wrmask = true;
+             continue;
+          }
+       }
+ 
+-      instr_dce(src, __is_false_dep(instr, i));
++      instr_dce(src, __is_false_dep(instr, i), saw_falsedep, saw_zero_wrmask);
+    }
+ }
+ 
+ static bool
+-remove_unused_by_block(struct ir3_block *block)
++remove_unused_by_block(struct ir3_block *block, bool *tex_wrmask_changed,
++                       bool *collect_trimmed)
+ {
+    bool progress = false;
+    foreach_instr_safe (instr, &block->instr_list) {
+@@ -84,47 +89,27 @@ remove_unused_by_block(struct ir3_block *block)
+              */
+             if (src && is_tex_or_prefetch(src) && (src->dsts[0]->wrmask > 1)) {
+                src->dsts[0]->wrmask &= ~(1 << instr->split.off);
++               *tex_wrmask_changed = true;
+             }
+          }
+ 
+-         /* prune false-deps, etc: */
+-         foreach_ssa_use (use, instr)
+-            foreach_ssa_srcp_n (srcp, n, use)
+-               if (*srcp == instr)
+-                  *srcp = NULL;
+-
+          ir3_instr_remove(instr);
+          progress = true;
+       } else if (instr->opc == OPC_META_COLLECT) {
+          struct ir3_register *dst = instr->dsts[0];
++         unsigned new_count = util_last_bit(dst->wrmask);
++         if (new_count < instr->srcs_count)
++            *collect_trimmed = true;
+ 
+-         /* Trim unused trailing components. While it's tempting to just remove
+-          * all unused components, this doesn't work for a few reasons. Note
+-          * that currently, collects with unused components are only created
+-          * when certain FS output components are aliased using alias.rt. The
+-          * important part here is that the collect will be used for an output.
+-          * Even if only certain components of an output are written to GPRs, we
+-          * still need to allocate the correct consecutive registers. For
+-          * example, if we only write out.xz, we have to make sure there is
+-          * still a register in between the registers allocated for the x and z
+-          * components. In other words, we have to be able to allocate a base
+-          * register for the output such that all components written to GPRs
+-          * have the correct offset from the base register. So we cannot remove
+-          * any unused holes in the collect. We also cannot remove the leading
+-          * unused components because then RA might decide put the first used
+-          * component in, say, r0.x, leaving no space to allocate a base
+-          * register. Therefore, we only trim trailing components.
+-          *
+-          * TODO: we could probably trim leading components by having a way to
+-          * request a minimum register number from RA.
+-          */
+-         instr->srcs_count = util_last_bit(dst->wrmask);
++         instr->srcs_count = new_count;
+ 
+          /* Mark sources for which the corresponding dst is not written as
+           * undef.
+           */
+          foreach_src_n (src, src_n, instr) {
+             if (!(dst->wrmask & (1 << src_n))) {
++               if (src->def)
++                  *collect_trimmed = true;
+                src->def = NULL;
+                src->num = INVALID_REG;
+                src->flags &= ~(IR3_REG_CONST | IR3_REG_IMMED);
+@@ -136,18 +121,22 @@ remove_unused_by_block(struct ir3_block *block)
+ }
+ 
+ static bool
+-find_and_remove_unused(struct ir3 *ir, struct ir3_shader_variant *so)
++find_and_remove_unused(struct ir3 *ir, struct ir3_shader_variant *so,
++                       bool *need_repass)
+ {
+    unsigned i;
+    bool progress = false;
+-
+-   ir3_clear_mark(ir);
++   bool saw_falsedep = false;
++   bool saw_zero_wrmask = false;
++   bool tex_wrmask_changed = false;
++   bool collect_trimmed = false;
+ 
+    /* initially mark everything as unused, we'll clear the flag as we
+     * visit the instructions:
+     */
+    foreach_block (block, &ir->block_list) {
+       foreach_instr (instr, &block->instr_list) {
++         instr->flags &= ~IR3_INSTR_MARK;
+          if (instr->opc == OPC_META_INPUT) {
+             /* Without GS header geometry shader is never invoked. */
+             if (instr->input.sysval == SYSTEM_VALUE_GS_HEADER_IR3)
+@@ -174,18 +163,19 @@ find_and_remove_unused(struct ir3 *ir, struct ir3_shader_variant *so)
+ 
+    foreach_block (block, &ir->block_list) {
+       for (i = 0; i < block->keeps_count; i++)
+-         instr_dce(block->keeps[i], false);
++         instr_dce(block->keeps[i], false, &saw_falsedep, &saw_zero_wrmask);
+ 
+       /* We also need to account for if-condition: */
+       struct ir3_instruction *terminator = ir3_block_get_terminator(block);
+       if (terminator) {
+-         instr_dce(terminator, false);
++         instr_dce(terminator, false, &saw_falsedep, &saw_zero_wrmask);
+       }
+    }
+ 
+    /* remove un-used instructions: */
+    foreach_block (block, &ir->block_list) {
+-      progress |= remove_unused_by_block(block);
++      progress |= remove_unused_by_block(block, &tex_wrmask_changed,
++                                         &collect_trimmed);
+    }
+ 
+    /* remove un-used arrays: */
+@@ -195,18 +185,29 @@ find_and_remove_unused(struct ir3 *ir, struct ir3_shader_variant *so)
+    }
+ 
+    /* fixup wrmask of split instructions to account for adjusted tex
+-    * wrmask's:
++    * wrmask's and prune dangling false-dep / zero-wrmask pointers:
+     */
+-   foreach_block (block, &ir->block_list) {
+-      foreach_instr (instr, &block->instr_list) {
+-         if (instr->opc != OPC_META_SPLIT)
+-            continue;
++   bool need_prune = progress && (saw_falsedep || saw_zero_wrmask);
++   if (need_prune || tex_wrmask_changed) {
++      foreach_block (block, &ir->block_list) {
++         foreach_instr (instr, &block->instr_list) {
++            if (need_prune) {
++               foreach_ssa_srcp (srcp, instr) {
++                  if (*srcp && ((*srcp)->flags & IR3_INSTR_UNUSED) &&
++                      list_is_empty(&(*srcp)->node))
++                     *srcp = NULL;
++               }
++            }
+ 
+-         struct ir3_instruction *src = ssa(instr->srcs[0]);
+-         if (!is_tex_or_prefetch(src))
+-            continue;
++            if (!tex_wrmask_changed || instr->opc != OPC_META_SPLIT)
++               continue;
++
++            struct ir3_instruction *src = ssa(instr->srcs[0]);
++            if (!is_tex_or_prefetch(src))
++               continue;
+ 
+-         instr->srcs[0]->wrmask = src->dsts[0]->wrmask;
++            instr->srcs[0]->wrmask = src->dsts[0]->wrmask;
++         }
+       }
+    }
+ 
+@@ -227,23 +228,19 @@ find_and_remove_unused(struct ir3 *ir, struct ir3_shader_variant *so)
+       if (in->flags & IR3_INSTR_UNUSED)
+          ir->inputs[n] = NULL;
+ 
++   *need_repass = saw_falsedep || collect_trimmed || tex_wrmask_changed;
+    return progress;
+ }
+ 
+ bool
+ ir3_dce(struct ir3 *ir, struct ir3_shader_variant *so)
+ {
+-   void *mem_ctx = ralloc_context(NULL);
+-   bool progress, made_progress = false;
+-
+-   ir3_find_ssa_uses(ir, mem_ctx, true);
++   bool progress, need_repass, made_progress = false;
+ 
+    do {
+-      progress = find_and_remove_unused(ir, so);
++      progress = find_and_remove_unused(ir, so, &need_repass);
+       made_progress |= progress;
+-   } while (progress);
+-
+-   ralloc_free(mem_ctx);
++   } while (progress && need_repass);
+ 
+    return made_progress;
+ }
+diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
+index 3e4f8fb..e47925b 100644
+--- a/src/freedreno/ir3/ir3_legalize.c
++++ b/src/freedreno/ir3/ir3_legalize.c
+@@ -6,6 +6,7 @@
+  *    Rob Clark <robclark@freedesktop.org>
+  */
+ 
++#include "util/bitset.h"
+ #include "util/ralloc.h"
+ #include "util/u_math.h"
+ 
+@@ -1061,7 +1062,7 @@ resolve_dest_block(struct ir3_block *block)
+    if (block->successors[1] == NULL) {
+       if (list_is_empty(&block->instr_list)) {
+          return block->successors[0];
+-      } else if (list_length(&block->instr_list) == 1) {
++      } else if (list_is_singular(&block->instr_list)) {
+          struct ir3_instruction *instr =
+             list_first_entry(&block->instr_list, struct ir3_instruction, node);
+          if (instr->opc == OPC_JUMP) {
+@@ -1139,16 +1140,42 @@ is_invertible_branch(struct ir3_instruction *instr)
+    }
+ }
+ 
++static void
++revisit_jump(BITSET_WORD *dirty, struct ir3_block *block)
++{
++   BITSET_SET(dirty, block->index);
++   for (unsigned i = 0; i < block->predecessors_count; i++)
++      BITSET_SET(dirty, block->predecessors[i]->index);
++}
++
+ static bool
+ opt_jump(struct ir3 *ir)
+ {
+    bool progress = false;
++   const unsigned count = list_length(&ir->block_list);
++   struct ir3_block **blocks = ralloc_array(NULL, struct ir3_block *, count);
++   BITSET_WORD *dirty = rzalloc_array(blocks, BITSET_WORD, BITSET_WORDS(count));
+ 
+    unsigned index = 0;
+-   foreach_block (block, &ir->block_list)
++   foreach_block (block, &ir->block_list) {
++      BITSET_SET(dirty, index);
++      blocks[index] = block;
+       block->index = index++;
++   }
++
++   unsigned next;
++restart:
++   for (next = 0; next < count; next++) {
++      unsigned word = BITSET_BITWORD(next);
++      BITSET_WORD pending = dirty[word] & ~(BITSET_BIT(next) - 1);
++      if (!pending) {
++         next = (word + 1) * BITSET_WORDBITS - 1;
++         continue;
++      }
++      next = word * BITSET_WORDBITS + ffs(pending) - 1;
++      struct ir3_block *block = blocks[next];
++      BITSET_CLEAR(dirty, next);
+ 
+-   foreach_block (block, &ir->block_list) {
+       /* This pass destroys the physical CFG so don't keep it around to avoid
+        * validation errors.
+        */
+@@ -1163,11 +1190,17 @@ opt_jump(struct ir3 *ir)
+          if (tblock != instr->cat0.target) {
+             progress = true;
+ 
+-            /* Exit early if we deleted a block to avoid iterator
+-             * weirdness/assert fails
+-             */
+-            if (retarget_jump(instr, tblock))
+-               return true;
++            struct ir3_block *old_target = instr->cat0.target;
++            struct list_head *prev = old_target->node.prev;
++            revisit_jump(dirty, block);
++            if (retarget_jump(instr, tblock)) {
++               BITSET_CLEAR(dirty, old_target->index);
++               if (prev != &ir->block_list) {
++                  struct ir3_block *before = list_entry(prev, struct ir3_block, node);
++                  BITSET_SET(dirty, before->index);
++               }
++               goto restart;
++            }
+          }
+       }
+ 
+@@ -1212,12 +1245,17 @@ opt_jump(struct ir3 *ir)
+                ir3_NOP(&build)->flags |= sync;
+             }
+             list_delinit(&jumps[i]->node);
++            revisit_jump(dirty, block);
+             progress = true;
+             break;
+          }
+       }
+    }
+ 
++   if (!__bitset_is_empty(dirty, BITSET_WORDS(count)))
++      goto restart;
++
++   ralloc_free(blocks);
+    return progress;
+ }
+ 
+@@ -2630,9 +2668,7 @@ ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
+       progress |= apply_fine_deriv_macro(ctx, block);
+    }
+ 
+-   bool cfg_changed = false;
+-   while (opt_jump(ir))
+-      cfg_changed = true;
++   bool cfg_changed = opt_jump(ir);
+ 
+    prede_sched(ir);
+ 
+diff --git a/src/freedreno/ir3/ir3_liveness.c b/src/freedreno/ir3/ir3_liveness.c
+index ac6afce..e1a627c 100644
+--- a/src/freedreno/ir3/ir3_liveness.c
++++ b/src/freedreno/ir3/ir3_liveness.c
+@@ -19,7 +19,8 @@
+ 
+ static bool
+ compute_block_liveness(struct ir3_liveness *live, struct ir3_block *block,
+-                       BITSET_WORD *tmp_live, unsigned bitset_words,
++                       BITSET_WORD *tmp_live, const BITSET_WORD *shared_defs,
++                       BITSET_WORD *dirty, unsigned bitset_words,
+                        reg_filter_cb filter_src, reg_filter_cb filter_dst)
+ {
+    __bitset_copy(tmp_live, live->live_out[block->index], bitset_words);
+@@ -59,10 +60,14 @@ compute_block_liveness(struct ir3_liveness *live, struct ir3_block *block,
+    bool progress = false;
+    for (unsigned i = 0; i < block->predecessors_count; i++) {
+       const struct ir3_block *pred = block->predecessors[i];
++      BITSET_WORD *pred_out = live->live_out[pred->index];
++      bool pred_changed = false;
+       for (unsigned j = 0; j < bitset_words; j++) {
+-         if (tmp_live[j] & ~live->live_out[pred->index][j])
+-            progress = true;
+-         live->live_out[pred->index][j] |= tmp_live[j];
++         BITSET_WORD diff = tmp_live[j] & ~pred_out[j];
++         if (diff) {
++            pred_out[j] |= diff;
++            pred_changed = true;
++         }
+       }
+ 
+       /* Process phi sources. */
+@@ -74,23 +79,33 @@ compute_block_liveness(struct ir3_liveness *live, struct ir3_block *block,
+          if (!filter_dst(phi->srcs[i]))
+             continue;
+          unsigned name = phi->srcs[i]->def->name;
+-         if (!BITSET_TEST(live->live_out[pred->index], name)) {
+-            progress = true;
+-            BITSET_SET(live->live_out[pred->index], name);
++         if (!BITSET_TEST(pred_out, name)) {
++            pred_changed = true;
++            BITSET_SET(pred_out, name);
+          }
+       }
++
++      if (pred_changed) {
++         BITSET_SET(dirty, pred->index);
++         progress = true;
++      }
+    }
+ 
+-   for (unsigned i = 0; i < block->physical_predecessors_count; i++) {
+-      const struct ir3_block *pred = block->physical_predecessors[i];
+-      unsigned name;
+-      BITSET_FOREACH_SET (name, tmp_live, live->definitions_count) {
+-         struct ir3_register *reg = live->definitions[name];
+-         if (!(reg->flags & IR3_REG_SHARED))
+-            continue;
+-         if (!BITSET_TEST(live->live_out[pred->index], name)) {
++   if (shared_defs) {
++      for (unsigned i = 0; i < block->physical_predecessors_count; i++) {
++         const struct ir3_block *pred = block->physical_predecessors[i];
++         BITSET_WORD *pred_out = live->live_out[pred->index];
++         bool pred_changed = false;
++         for (unsigned j = 0; j < bitset_words; j++) {
++            BITSET_WORD diff = (tmp_live[j] & shared_defs[j]) & ~pred_out[j];
++            if (diff) {
++               pred_out[j] |= diff;
++               pred_changed = true;
++            }
++         }
++         if (pred_changed) {
++            BITSET_SET(dirty, pred->index);
+             progress = true;
+-            BITSET_SET(live->live_out[pred->index], name);
+          }
+       }
+    }
+@@ -111,11 +126,14 @@ ir3_calc_liveness_for(void *mem_ctx, struct ir3 *ir, reg_filter_cb filter_src,
+ 
+    /* Build definition <-> name mapping */
+    unsigned block_count = 0;
++   bool has_shared = false;
+    foreach_block (block, &ir->block_list) {
+       block->index = block_count++;
+       foreach_instr (instr, &block->instr_list) {
+          foreach_dst_if (dst, instr, filter_dst) {
+             dst->name = live->definitions_count;
++            if (dst->flags & IR3_REG_SHARED)
++               has_shared = true;
+             array_insert(live, live->definitions, dst);
+          }
+       }
+@@ -125,6 +143,18 @@ ir3_calc_liveness_for(void *mem_ctx, struct ir3 *ir, reg_filter_cb filter_src,
+ 
+    unsigned bitset_words = BITSET_WORDS(live->definitions_count);
+    BITSET_WORD *tmp_live = ralloc_array(live, BITSET_WORD, bitset_words);
++   BITSET_WORD *shared_defs = NULL;
++   if (has_shared) {
++      shared_defs = rzalloc_array(live, BITSET_WORD, bitset_words);
++      for (unsigned k = 1; k < live->definitions_count; k++) {
++         if (live->definitions[k]->flags & IR3_REG_SHARED)
++            BITSET_SET(shared_defs, k);
++      }
++   }
++   BITSET_WORD *dirty = rzalloc_array(live, BITSET_WORD, BITSET_WORDS(block_count));
++   for (unsigned b = 0; b < block_count; b++)
++      BITSET_SET(dirty, b);
++
+    live->live_in = ralloc_array(live, BITSET_WORD *, block_count);
+    live->live_out = ralloc_array(live, BITSET_WORD *, block_count);
+    unsigned i = 0;
+@@ -140,11 +170,19 @@ ir3_calc_liveness_for(void *mem_ctx, struct ir3 *ir, reg_filter_cb filter_src,
+    while (progress) {
+       progress = false;
+       foreach_block_rev (block, &ir->block_list) {
+-         progress |= compute_block_liveness(live, block, tmp_live, bitset_words,
++         if (!BITSET_TEST(dirty, block->index))
++            continue;
++         BITSET_CLEAR(dirty, block->index);
++         progress |= compute_block_liveness(live, block, tmp_live, shared_defs,
++                                            dirty, bitset_words,
+                                             filter_src, filter_dst);
+       }
+    }
+ 
++   ralloc_free(dirty);
++   ralloc_free(shared_defs);
++   ralloc_free(tmp_live);
++
+    return live;
+ }
+ 
+diff --git a/src/freedreno/ir3/ir3_lower_shared_phi.c b/src/freedreno/ir3/ir3_lower_shared_phi.c
+index c00d5a3..904615d 100644
+--- a/src/freedreno/ir3/ir3_lower_shared_phi.c
++++ b/src/freedreno/ir3/ir3_lower_shared_phi.c
+@@ -43,7 +43,7 @@ lower_phi(void *ctx, struct ir3_instruction *phi)
+       if (phi->srcs[i]->def) {
+          struct ir3_instruction *pred_mov =
+             ir3_instr_create_at(ir3_before_terminator(pred), OPC_MOV, 1, 1);
+-         pred_mov->uses = _mesa_pointer_set_create(ctx);
++         pred_mov->uses = NULL;
+          __ssa_dst(pred_mov)->flags |= (phi->srcs[i]->flags & IR3_REG_HALF);
+          unsigned src_flags = IR3_REG_SSA | IR3_REG_SHARED |
+             (phi->srcs[i]->flags & IR3_REG_HALF);
+@@ -52,8 +52,8 @@ lower_phi(void *ctx, struct ir3_instruction *phi)
+          pred_mov->cat1.src_type = pred_mov->cat1.dst_type =
+             (src_flags & IR3_REG_HALF) ? TYPE_U16 : TYPE_U32;
+ 
+-         _mesa_set_remove_key(phi->srcs[i]->def->instr->uses, phi);
+-         _mesa_set_add(phi->srcs[i]->def->instr->uses, pred_mov);
++         ir3_ssa_uses_remove(phi->srcs[i]->def->instr, phi);
++         ir3_ssa_uses_add(ctx, phi->srcs[i]->def->instr, pred_mov);
+          phi->srcs[i]->def = pred_mov->dsts[0];
+       }
+       phi->srcs[i]->flags &= ~IR3_REG_SHARED;
+@@ -64,7 +64,7 @@ lower_phi(void *ctx, struct ir3_instruction *phi)
+    struct ir3_builder build = ir3_builder_at(ir3_after_phis(block));
+    struct ir3_instruction *shared_mov = ir3_MOV(
+       &build, phi, (phi->dsts[0]->flags & IR3_REG_HALF) ? TYPE_U16 : TYPE_U32);
+-   shared_mov->uses = _mesa_pointer_set_create(ctx);
++   shared_mov->uses = NULL;
+    shared_mov->dsts[0]->flags |= IR3_REG_SHARED;
+ 
+    foreach_ssa_use (use, phi) {
+@@ -75,13 +75,51 @@ lower_phi(void *ctx, struct ir3_instruction *phi)
+    }
+ }
+ 
++static bool
++is_shared_phi_use(struct ir3_instruction *instr, unsigned src_n)
++{
++   return !__is_false_dep(instr, src_n) &&
++          (instr->srcs[src_n]->def->flags & IR3_REG_SHARED);
++}
++
+ bool
+ ir3_lower_shared_phis(struct ir3 *ir)
+ {
++   bool has_cand = false;
++   foreach_block (block, &ir->block_list) {
++      bool pred_physical_edge = false;
++      for (unsigned i = 0; i < block->predecessors_count; i++) {
++         unsigned successors_count =
++            block->predecessors[i]->successors[1] ? 2 : 1;
++         if (block->predecessors[i]->physical_successors_count > successors_count) {
++            pred_physical_edge = true;
++            break;
++         }
++      }
++
++      if (!pred_physical_edge &&
++          block->physical_predecessors_count == block->predecessors_count)
++         continue;
++
++      foreach_instr (phi, &block->instr_list) {
++         if (phi->opc != OPC_META_PHI)
++            break;
++         if (phi->dsts[0]->flags & IR3_REG_SHARED) {
++            has_cand = true;
++            break;
++         }
++      }
++      if (has_cand)
++         break;
++   }
++
++   if (!has_cand)
++      return false;
++
+    void *mem_ctx = ralloc_context(NULL);
+    bool progress = false;
+ 
+-   ir3_find_ssa_uses(ir, mem_ctx, false);
++   ir3_find_ssa_uses_for(ir, mem_ctx, is_shared_phi_use);
+ 
+    foreach_block (block, &ir->block_list) {
+       bool pred_physical_edge = false;
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index b98502c..6ba5dfe 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -309,24 +309,47 @@ ir3_optimize_loop(struct ir3_compiler *compiler,
+                          (s->options->lower_flrp32 ? 32 : 0) |
+                          (s->options->lower_flrp64 ? 64 : 0);
+ 
++   const bool large = compiler->gen == 7 &&
++                      nir_shader_get_entrypoint(s)->ssa_alloc >= 4096;
++   bool run_fp = true, run_uub = true, run_vars = true;
++   bool run_deref = true, run_shrink_stores = true, run_intrinsics = true;
++   bool run_lower_pack = true, run_lower_bit_size = true;
+    do {
+       progress = false;
+ 
+-      OPT(s, nir_lower_vars_to_ssa);
++      bool has_vars = !exec_list_is_empty(&s->variables) ||
++                      !exec_list_is_empty(&nir_shader_get_entrypoint(s)->locals);
++
++      if (has_vars)
++         OPT(s, nir_lower_vars_to_ssa);
+       progress |= OPT(s, nir_lower_alu_to_scalar, NULL, NULL);
+       progress |= OPT(s, nir_lower_phis_to_scalar, NULL, NULL);
+ 
+       progress |= OPT(s, nir_opt_copy_prop);
+-      progress |= OPT(s, nir_opt_deref);
++      if (run_deref) {
++         bool changed = OPT(s, nir_opt_deref);
++         progress |= changed;
++         run_deref = !large || changed;
++      }
+       progress |= OPT(s, nir_opt_dce);
+       progress |= OPT(s, nir_opt_cse);
+ 
+-      progress |= OPT(s, nir_opt_find_array_copies);
+-      progress |= OPT(s, nir_opt_copy_prop_vars);
+-      progress |= OPT(s, nir_opt_dead_write_vars);
+-      progress |= OPT(s, nir_split_struct_vars, nir_var_function_temp);
+-      progress |= OPT(s, nir_opt_shrink_stores, true);
+-      progress |= OPT(s, nir_shrink_vec_array_vars, nir_var_function_temp | nir_var_mem_shared);
++      if (has_vars && run_vars) {
++         bool changed = OPT(s, nir_opt_find_array_copies);
++         changed |= OPT(s, nir_opt_copy_prop_vars);
++         changed |= OPT(s, nir_opt_dead_write_vars);
++         progress |= changed;
++         run_vars = !large || changed;
++      }
++      if (has_vars)
++         progress |= OPT(s, nir_split_struct_vars, nir_var_function_temp);
++      if (run_shrink_stores) {
++         bool changed = OPT(s, nir_opt_shrink_stores, true);
++         progress |= changed;
++         run_shrink_stores = !large || changed;
++      }
++      if (has_vars)
++         progress |= OPT(s, nir_shrink_vec_array_vars, nir_var_function_temp | nir_var_mem_shared);
+ 
+       static int gcm = -1;
+       if (gcm == -1)
+@@ -341,7 +364,11 @@ ir3_optimize_loop(struct ir3_compiler *compiler,
+          .expensive_alu_ok = true,
+       };
+       progress |= OPT(s, nir_opt_peephole_select, &peephole_select_options);
+-      progress |= OPT(s, nir_opt_intrinsics);
++      if (run_intrinsics) {
++         bool changed = OPT(s, nir_opt_intrinsics);
++         progress |= changed;
++         run_intrinsics = !large || changed;
++      }
+       /* NOTE: GS lowering inserts an output var with varying slot that
+        * is larger than VARYING_SLOT_MAX (ie. GS_VERTEX_FLAGS_IR3),
+        * which triggers asserts in nir_shader_gather_info().  To work
+@@ -355,13 +382,29 @@ ir3_optimize_loop(struct ir3_compiler *compiler,
+       if (is_compute_or_frag(s->info.stage)) {
+          progress |= OPT(s, nir_opt_phi_precision);
+       }
+-      progress |= OPT(s, nir_opt_fp_math_ctrl);
++      if (run_fp) {
++         bool changed = OPT(s, nir_opt_fp_math_ctrl);
++         progress |= changed;
++         run_fp = !large || changed;
++      }
+       progress |= OPT(s, nir_opt_algebraic);
+       progress |= OPT(s, nir_lower_alu);
+-      progress |= OPT(s, nir_lower_pack);
+-      progress |= OPT(s, nir_lower_bit_size, ir3_lower_bit_size, NULL);
++      if (run_lower_pack) {
++         bool changed = OPT(s, nir_lower_pack);
++         progress |= changed;
++         run_lower_pack = !large || changed;
++      }
++      if (run_lower_bit_size) {
++         bool changed = OPT(s, nir_lower_bit_size, ir3_lower_bit_size, NULL);
++         progress |= changed;
++         run_lower_bit_size = !large || changed;
++      }
+       progress |= OPT(s, nir_opt_constant_folding);
+-      progress |= OPT(s, nir_opt_uub, &options->opt_uub_options);
++      if (run_uub) {
++         bool changed = OPT(s, nir_opt_uub, &options->opt_uub_options);
++         progress |= changed;
++         run_uub = !large || changed;
++      }
+ 
+       const nir_opt_offsets_options offset_options = {
+          /* How large an offset we can encode in the instr's immediate field.
+diff --git a/src/freedreno/ir3/ir3_postsched.c b/src/freedreno/ir3/ir3_postsched.c
+index 4c7863d..e46b01e 100644
+--- a/src/freedreno/ir3/ir3_postsched.c
++++ b/src/freedreno/ir3/ir3_postsched.c
+@@ -201,135 +201,106 @@ dump_state(struct ir3_postsched_ctx *ctx)
+ static struct ir3_instruction *
+ choose_instr(struct ir3_postsched_ctx *ctx)
+ {
+-   struct ir3_postsched_node *chosen = NULL;
+-
+    struct ir3_postsched_block_data *bd = ctx->block->data;
++   struct ir3_postsched_node *best_meta = NULL;
++   struct ir3_postsched_node *best_input = NULL;
++   struct ir3_postsched_node *best_kill = NULL;
++   struct ir3_postsched_node *best_sfu_tex = NULL;
++   struct ir3_postsched_node *best_soft = NULL;
++   struct ir3_postsched_node *best_leader = NULL;
++   unsigned best_soft_delay = 0;
+ 
+    /* Needed sync flags and nop delays potentially change after scheduling an
+-    * instruction. Update them for all schedulable instructions.
++    * instruction. Update them and select the highest-priority candidate in a
++    * single walk over the ready heads.
+     */
+    foreach_sched_node (n, &ctx->dag->heads) {
++      struct ir3_instruction *instr = n->instr;
+       enum ir3_instruction_flags sync_flags = ir3_required_sync_flags(
+-         &bd->legalize_state, ctx->v->compiler, n->instr);
+-      n->instr->flags &= ~(IR3_INSTR_SS | IR3_INSTR_SY);
+-      n->instr->flags |= sync_flags;
++         &bd->legalize_state, ctx->v->compiler, instr);
++      instr->flags &= ~(IR3_INSTR_SS | IR3_INSTR_SY);
++      instr->flags |= sync_flags;
+       n->delay =
+-         ir3_required_delay(&bd->legalize_state, ctx->v->compiler, n->instr);
+-   }
+-
+-   dump_state(ctx);
++         ir3_required_delay(&bd->legalize_state, ctx->v->compiler, instr);
+ 
+-   foreach_sched_node (n, &ctx->dag->heads) {
+-      if (!is_meta(n->instr))
++      if (is_meta(instr)) {
++         if (!best_meta || best_meta->max_delay < n->max_delay)
++            best_meta = n;
+          continue;
++      }
+ 
+-      if (!chosen || (chosen->max_delay < n->max_delay))
+-         chosen = n;
+-   }
+-
+-   if (chosen) {
+-      di(chosen->instr, "prio: chose (meta)");
+-      return chosen->instr;
+-   }
+-
+-   /* Try to schedule inputs with a higher priority, if possible, as
+-    * the last bary.f unlocks varying storage to unblock more VS
+-    * warps.
+-    */
+-   foreach_sched_node (n, &ctx->dag->heads) {
+-      if (!is_input(n->instr))
++      if (best_meta)
+          continue;
+ 
+-      if (!chosen || (chosen->max_delay < n->max_delay))
+-         chosen = n;
+-   }
+-
+-   if (chosen) {
+-      di(chosen->instr, "prio: chose (input)");
+-      return chosen->instr;
+-   }
+-
+-   /* Next prioritize discards: */
+-   foreach_sched_node (n, &ctx->dag->heads) {
+-      unsigned d = node_delay(ctx, n);
+-
+-      if (d > 0)
++      if (is_input(instr)) {
++         if (!best_input || best_input->max_delay < n->max_delay)
++            best_input = n;
+          continue;
++      }
+ 
+-      if (!is_kill_or_demote(n->instr))
++      if (best_input)
+          continue;
+ 
+-      if (!chosen || (chosen->max_delay < n->max_delay))
+-         chosen = n;
+-   }
+-
+-   if (chosen) {
+-      di(chosen->instr, "csp: chose (kill, hard ready)");
+-      return chosen->instr;
+-   }
+-
+-   /* Next prioritize expensive instructions: */
+-   foreach_sched_node (n, &ctx->dag->heads) {
+-      unsigned d = node_delay_soft(ctx, n);
+-
+-      if (d > 0)
++      if (n->delay == 0 && is_kill_or_demote(instr)) {
++         if (!best_kill || best_kill->max_delay < n->max_delay)
++            best_kill = n;
+          continue;
++      }
+ 
+-      if (!(is_ss_producer(n->instr) || is_sy_producer(n->instr)))
++      if (best_kill)
+          continue;
+ 
+-      if (!chosen || (chosen->max_delay < n->max_delay))
+-         chosen = n;
+-   }
+-
+-   if (chosen) {
+-      di(chosen->instr, "csp: chose (sfu/tex, soft ready)");
+-      return chosen->instr;
+-   }
+-
+-   /* Next try to find a ready leader w/ soft delay (ie. including extra
+-    * delay for things like tex fetch which can be synchronized w/ sync
+-    * bit (but we probably do want to schedule some other instructions
+-    * while we wait). We also allow a small amount of nops, to prefer now-nops
+-    * over future-nops up to a point, as that gives better results.
+-    */
+-   unsigned chosen_delay = 0;
+-   foreach_sched_node (n, &ctx->dag->heads) {
+-      unsigned d = node_delay_soft(ctx, n);
++      unsigned d_soft = node_delay_soft(ctx, n);
+ 
+-      if (d > 3)
++      if (d_soft == 0 && (is_ss_producer(instr) || is_sy_producer(instr))) {
++         if (!best_sfu_tex || best_sfu_tex->max_delay < n->max_delay)
++            best_sfu_tex = n;
+          continue;
++      }
+ 
+-      if (!chosen || d < chosen_delay) {
+-         chosen = n;
+-         chosen_delay = d;
++      if (best_sfu_tex)
+          continue;
+-      }
+ 
+-      if (d > chosen_delay)
++      if (d_soft <= 3) {
++         if (!best_soft || d_soft < best_soft_delay ||
++             (d_soft == best_soft_delay && best_soft->max_delay < n->max_delay)) {
++            best_soft = n;
++            best_soft_delay = d_soft;
++         }
+          continue;
++      }
+ 
+-      if (chosen->max_delay < n->max_delay) {
+-         chosen = n;
+-         chosen_delay = d;
++      if (!best_soft) {
++         if (!best_leader || best_leader->max_delay < n->max_delay)
++            best_leader = n;
+       }
+    }
+ 
+-   if (chosen) {
+-      di(chosen->instr, "csp: chose (soft ready)");
+-      return chosen->instr;
+-   }
++   dump_state(ctx);
+ 
+-   /* Otherwise choose leader with maximum cost:
+-    */
+-   foreach_sched_node (n, &ctx->dag->heads) {
+-      if (!chosen || chosen->max_delay < n->max_delay)
+-         chosen = n;
++   if (best_meta) {
++      di(best_meta->instr, "prio: chose (meta)");
++      return best_meta->instr;
+    }
+-
+-   if (chosen) {
+-      di(chosen->instr, "csp: chose (leader)");
+-      return chosen->instr;
++   if (best_input) {
++      di(best_input->instr, "prio: chose (input)");
++      return best_input->instr;
++   }
++   if (best_kill) {
++      di(best_kill->instr, "csp: chose (kill, hard ready)");
++      return best_kill->instr;
++   }
++   if (best_sfu_tex) {
++      di(best_sfu_tex->instr, "csp: chose (sfu/tex, soft ready)");
++      return best_sfu_tex->instr;
++   }
++   if (best_soft) {
++      di(best_soft->instr, "csp: chose (soft ready)");
++      return best_soft->instr;
++   }
++   if (best_leader) {
++      di(best_leader->instr, "csp: chose (leader)");
++      return best_leader->instr;
+    }
+ 
+    return NULL;
+diff --git a/src/freedreno/ir3/ir3_sched.c b/src/freedreno/ir3/ir3_sched.c
+index 3f7bb6f..0433037 100644
+--- a/src/freedreno/ir3/ir3_sched.c
++++ b/src/freedreno/ir3/ir3_sched.c
+@@ -269,7 +269,7 @@ schedule(struct ir3_sched_ctx *ctx, struct ir3_instruction *instr)
+          ctx->addr0_uses = 0;
+       } else {
+          ctx->addr0 = instr;
+-         ctx->addr0_uses = instr->uses->entries;
++         ctx->addr0_uses = ir3_ssa_uses_count(instr);
+       }
+    }
+ 
+@@ -281,7 +281,7 @@ schedule(struct ir3_sched_ctx *ctx, struct ir3_instruction *instr)
+          ctx->addr1_uses = 0;
+       } else {
+          ctx->addr1 = instr;
+-         ctx->addr1_uses = instr->uses->entries;
++         ctx->addr1_uses = ir3_ssa_uses_count(instr);
+       }
+    }
+ 
+@@ -615,7 +615,7 @@ live_effect(struct ir3_instruction *instr)
+ {
+    struct ir3_sched_node *n = instr->data;
+    int new_live =
+-      (n->partially_live || !instr->uses || instr->uses->entries == 0)
++      (n->partially_live || !ir3_ssa_uses_count(instr))
+          ? 0
+          : new_regs(instr);
+    int freed_live = 0;
+@@ -974,10 +974,10 @@ split_addr(struct ir3_sched_ctx *ctx, struct ir3_instruction **addr,
+             new_addr = split_instr(ctx, *addr);
+             /* original addr is scheduled, but new one isn't: */
+             new_addr->flags &= ~IR3_INSTR_MARK;
+-            new_addr->uses = _mesa_pointer_set_create(ctx);
++            new_addr->uses = NULL;
+          }
+          indirect->address->def = new_addr->dsts[0];
+-         _mesa_set_add(new_addr->uses, indirect);
++         ir3_ssa_uses_add(ctx, new_addr, indirect);
+          /* don't need to remove old dag edge since old addr is
+           * already scheduled:
+           */
+diff --git a/src/freedreno/ir3/ir3_shared_folding.c b/src/freedreno/ir3/ir3_shared_folding.c
+index f2b3120..f6c20b2 100644
+--- a/src/freedreno/ir3/ir3_shared_folding.c
++++ b/src/freedreno/ir3/ir3_shared_folding.c
+@@ -56,8 +56,8 @@ try_shared_folding(struct ir3_instruction *mov, void *mem_ctx)
+             pred_mov->cat1.src_type = pred_mov->cat1.dst_type =
+                (src_flags & IR3_REG_HALF) ? TYPE_U16 : TYPE_U32;
+ 
+-            _mesa_set_remove_key(src->srcs[i]->def->instr->uses, src);
+-            _mesa_set_add(src->srcs[i]->def->instr->uses, pred_mov);
++            ir3_ssa_uses_remove(src->srcs[i]->def->instr, src);
++            ir3_ssa_uses_add(mem_ctx, src->srcs[i]->def->instr, pred_mov);
+             src->srcs[i]->def = pred_mov->dsts[0];
+          }
+          src->srcs[i]->flags &= ~IR3_REG_SHARED;
+@@ -100,26 +100,50 @@ try_shared_folding(struct ir3_instruction *mov, void *mem_ctx)
+             ir3_builder_at(ir3_after_instr_and_phis(src));
+          shared_mov = ir3_MOV(&build, src, mov->cat1.src_type);
+          shared_mov->dsts[0]->flags |= IR3_REG_SHARED;
+-         shared_mov->uses = _mesa_pointer_set_create(mem_ctx);
++         shared_mov->uses = NULL;
+       }
+ 
+       for (unsigned i = 0; i < use->srcs_count; i++) {
+          if (use->srcs[i]->def == src->dsts[0])
+             use->srcs[i]->def = shared_mov->dsts[0];
+       }
+-      _mesa_set_add(shared_mov->uses, use);
++      ir3_ssa_uses_add(mem_ctx, shared_mov, use);
+    }
+ 
+    return true;
+ }
+ 
++static bool
++is_shared_def_use(struct ir3_instruction *instr, unsigned src_n)
++{
++   return !__is_false_dep(instr, src_n) &&
++          (instr->srcs[src_n]->def->flags & IR3_REG_SHARED);
++}
++
+ bool
+ ir3_shared_fold(struct ir3 *ir)
+ {
++   bool has_cand = false;
++   foreach_block (block, &ir->block_list) {
++      foreach_instr (instr, &block->instr_list) {
++         if (instr->opc == OPC_MOV &&
++             !(instr->dsts[0]->flags & IR3_REG_SHARED) &&
++             (instr->srcs[0]->flags & IR3_REG_SHARED)) {
++            has_cand = true;
++            break;
++         }
++      }
++      if (has_cand)
++         break;
++   }
++
++   if (!has_cand)
++      return false;
++
+    void *mem_ctx = ralloc_context(NULL);
+    bool progress = false;
+ 
+-   ir3_find_ssa_uses(ir, mem_ctx, false);
++   ir3_find_ssa_uses_for(ir, mem_ctx, is_shared_def_use);
+ 
+    /* Folding a phi can push the mov up to its sources, so iterate blocks in
+     * reverse to try and convert an entire phi-web in one go.
+diff --git a/src/freedreno/ir3/ir3_spill.c b/src/freedreno/ir3/ir3_spill.c
+index 503f49c..9249dea 100644
+--- a/src/freedreno/ir3/ir3_spill.c
++++ b/src/freedreno/ir3/ir3_spill.c
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include "util/rb_tree.h"
++#include "util/u_dynarray.h"
+ #include "ir3_ra.h"
+ #include "ir3_shader.h"
+ 
+@@ -66,9 +67,14 @@ struct ra_spill_interval {
+    bool can_rematerialize;
+ };
+ 
++struct next_use_entry {
++   unsigned name;
++   unsigned distance;
++};
++
+ struct ra_spill_block_state {
+-   unsigned *next_use_end;
+-   unsigned *next_use_start;
++   struct util_dynarray next_use_end;
++   struct util_dynarray next_use_start;
+ 
+    unsigned cycles;
+ 
+@@ -124,6 +130,11 @@ struct ra_spill_ctx {
+    const struct ir3_compiler *compiler;
+ 
+    struct ra_spill_block_state *blocks;
++   unsigned *distances;
++   unsigned *end_indices;
++   unsigned *touched_gen;
++   unsigned cur_gen;
++   struct util_dynarray touched_list;
+ 
+    bool spilling;
+ 
+@@ -197,13 +208,53 @@ instr_cycles(struct ir3_instruction *instr)
+    return 1 + instr->repeat;
+ }
+ 
++static bool
++update_next_use(struct util_dynarray *end, unsigned *indices, unsigned name,
++                unsigned distance)
++{
++   unsigned i = indices[name];
++   if (i == UINT_MAX) {
++      if (distance == UINT_MAX)
++         return false;
++      indices[name] = util_dynarray_num_elements(end, struct next_use_entry);
++      struct next_use_entry entry = {name, distance};
++      util_dynarray_append(end, entry);
++      return true;
++   }
++
++   struct next_use_entry *entry =
++      util_dynarray_element(end, struct next_use_entry, i);
++   if (distance >= entry->distance)
++      return false;
++   entry->distance = distance;
++   return true;
++}
++
++static inline void
++mark_touched(struct ra_spill_ctx *ctx, unsigned name)
++{
++   if (ctx->touched_gen[name] != ctx->cur_gen) {
++      ctx->touched_gen[name] = ctx->cur_gen;
++      util_dynarray_append(&ctx->touched_list, name);
++   }
++}
++
+ static bool
+ compute_block_next_distance(struct ra_spill_ctx *ctx, struct ir3_block *block,
+-                            unsigned *tmp_next_use)
++                            BITSET_WORD *dirty)
+ {
+    struct ra_spill_block_state *state = &ctx->blocks[block->index];
+-   memcpy(tmp_next_use, state->next_use_end,
+-          ctx->live->definitions_count * sizeof(*tmp_next_use));
++   unsigned *tmp_next_use = ctx->distances;
++   if (++ctx->cur_gen == 0) {
++      memset(ctx->touched_gen, 0,
++             ctx->live->definitions_count * sizeof(*ctx->touched_gen));
++      ctx->cur_gen = 1;
++   }
++   util_dynarray_clear(&ctx->touched_list);
++   util_dynarray_foreach (&state->next_use_end, struct next_use_entry, entry) {
++      tmp_next_use[entry->name] = entry->distance;
++      mark_touched(ctx, entry->name);
++   }
+ 
+    unsigned cycle = state->cycles;
+    foreach_instr_rev (instr, &block->instr_list) {
+@@ -213,6 +264,7 @@ compute_block_next_distance(struct ra_spill_ctx *ctx, struct ir3_block *block,
+ 
+       ra_foreach_src (src, instr) {
+          src->next_use = tmp_next_use[src->def->name];
++         mark_touched(ctx, src->def->name);
+       }
+ 
+       cycle -= instr_cycles(instr);
+@@ -238,8 +290,15 @@ compute_block_next_distance(struct ra_spill_ctx *ctx, struct ir3_block *block,
+       }
+    }
+ 
+-   memcpy(state->next_use_start, tmp_next_use,
+-          ctx->live->definitions_count * sizeof(*tmp_next_use));
++   util_dynarray_clear(&state->next_use_start);
++   util_dynarray_foreach (&ctx->touched_list, unsigned, namep) {
++      unsigned name = *namep;
++      if (tmp_next_use[name] != UINT_MAX) {
++         struct next_use_entry entry = {name, tmp_next_use[name]};
++         util_dynarray_append(&state->next_use_start, entry);
++         tmp_next_use[name] = UINT_MAX;
++      }
++   }
+ 
+    bool progress = false;
+    for (unsigned i = 0; i < block->predecessors_count; i++) {
+@@ -254,14 +313,16 @@ compute_block_next_distance(struct ra_spill_ctx *ctx, struct ir3_block *block,
+       bool loop_exit = pred->loop_depth < block->loop_depth;
+       unsigned block_distance = pred_state->cycles + (loop_exit ? 100000 : 0);
+ 
+-      for (unsigned j = 0; j < ctx->live->definitions_count; j++) {
+-         if (state->next_use_start[j] < UINT_MAX &&
+-             state->next_use_start[j] + block_distance <
+-             pred_state->next_use_end[j]) {
+-            pred_state->next_use_end[j] = state->next_use_start[j] +
+-               block_distance;
+-            progress = true;
+-         }
++      struct util_dynarray *end = &pred_state->next_use_end;
++      unsigned *indices = ctx->end_indices;
++      unsigned idx = 0;
++      util_dynarray_foreach (end, struct next_use_entry, entry)
++         indices[entry->name] = idx++;
++
++      bool pred_changed = false;
++      util_dynarray_foreach (&state->next_use_start, struct next_use_entry, entry) {
++         pred_changed |= update_next_use(end, indices, entry->name,
++                                         entry->distance + block_distance);
+       }
+ 
+       foreach_instr (phi, &block->instr_list) {
+@@ -270,13 +331,17 @@ compute_block_next_distance(struct ra_spill_ctx *ctx, struct ir3_block *block,
+          if (!phi->srcs[i]->def)
+             continue;
+          unsigned src = phi->srcs[i]->def->name;
+-         if (phi->dsts[0]->next_use < UINT_MAX &&
+-             phi->dsts[0]->next_use + block_distance <
+-             pred_state->next_use_end[src]) {
+-            pred_state->next_use_end[src] = phi->dsts[0]->next_use +
+-               block_distance;
+-            progress = true;
+-         }
++         if (phi->dsts[0]->next_use < UINT_MAX)
++            pred_changed |= update_next_use(end, indices, src,
++                                            phi->dsts[0]->next_use + block_distance);
++      }
++
++      util_dynarray_foreach (end, struct next_use_entry, entry)
++         indices[entry->name] = UINT_MAX;
++
++      if (pred_changed) {
++         BITSET_SET(dirty, pred->index);
++         progress = true;
+       }
+    }
+ 
+@@ -286,16 +351,23 @@ compute_block_next_distance(struct ra_spill_ctx *ctx, struct ir3_block *block,
+ static void
+ compute_next_distance(struct ra_spill_ctx *ctx, struct ir3 *ir)
+ {
++   const unsigned count = ctx->live->definitions_count;
++   ctx->distances = ralloc_array(ctx, unsigned, count);
++   ctx->end_indices = ralloc_array(ctx, unsigned, count);
++   ctx->touched_gen = rzalloc_array(ctx, unsigned, count);
++   ctx->cur_gen = 0;
++   util_dynarray_init(&ctx->touched_list, ctx);
++   for (unsigned i = 0; i < count; i++) {
++      ctx->distances[i] = UINT_MAX;
++      ctx->end_indices[i] = UINT_MAX;
++   }
++
++   BITSET_WORD *dirty =
++      rzalloc_array(ctx, BITSET_WORD, BITSET_WORDS(ctx->live->block_count));
+    for (unsigned i = 0; i < ctx->live->block_count; i++) {
+-      ctx->blocks[i].next_use_start =
+-         ralloc_array(ctx, unsigned, ctx->live->definitions_count);
+-      ctx->blocks[i].next_use_end =
+-         ralloc_array(ctx, unsigned, ctx->live->definitions_count);
+-
+-      for (unsigned j = 0; j < ctx->live->definitions_count; j++) {
+-         ctx->blocks[i].next_use_start[j] = UINT_MAX;
+-         ctx->blocks[i].next_use_end[j] = UINT_MAX;
+-      }
++      util_dynarray_init(&ctx->blocks[i].next_use_start, ctx);
++      util_dynarray_init(&ctx->blocks[i].next_use_end, ctx);
++      BITSET_SET(dirty, i);
+    }
+ 
+    foreach_block (block, &ir->block_list) {
+@@ -309,16 +381,17 @@ compute_next_distance(struct ra_spill_ctx *ctx, struct ir3 *ir)
+       }
+    }
+ 
+-   unsigned *tmp_next_use =
+-      ralloc_array(ctx, unsigned, ctx->live->definitions_count);
+-
+    bool progress = true;
+    while (progress) {
+       progress = false;
+       foreach_block_rev (block, &ir->block_list) {
+-         progress |= compute_block_next_distance(ctx, block, tmp_next_use);
++         if (!BITSET_TEST(dirty, block->index))
++            continue;
++         BITSET_CLEAR(dirty, block->index);
++         progress |= compute_block_next_distance(ctx, block, dirty);
+       }
+    }
++   ralloc_free(dirty);
+ }
+ 
+ static bool
+@@ -1339,14 +1412,12 @@ remove_input_phi(struct ra_spill_ctx *ctx, struct ir3_instruction *instr)
+ }
+ 
+ static void
+-handle_live_in(struct ra_spill_ctx *ctx, struct ir3_block *block,
+-               struct ir3_register *def)
++handle_live_in(struct ra_spill_ctx *ctx, struct ir3_register *def)
+ {
+    struct ra_spill_interval *interval = ctx->intervals[def->name];
+    ra_spill_interval_init(interval, def);
+    if (ctx->spilling) {
+-      interval->next_use_distance =
+-         ctx->blocks[block->index].next_use_start[def->name];
++      interval->next_use_distance = ctx->distances[def->name];
+    }
+ 
+    ra_spill_ctx_insert(ctx, interval);
+@@ -1869,11 +1940,23 @@ handle_block(struct ra_spill_ctx *ctx, struct ir3_block *block)
+    rb_tree_init(&ctx->full_live_intervals);
+    rb_tree_init(&ctx->half_live_intervals);
+ 
++   if (ctx->spilling) {
++      util_dynarray_foreach (&ctx->blocks[block->index].next_use_start,
++                             struct next_use_entry, entry)
++         ctx->distances[entry->name] = entry->distance;
++   }
++
+    unsigned name;
+    BITSET_FOREACH_SET (name, ctx->live->live_in[block->index],
+                        ctx->live->definitions_count) {
+       struct ir3_register *reg = ctx->live->definitions[name];
+-      handle_live_in(ctx, block, reg);
++      handle_live_in(ctx, reg);
++   }
++
++   if (ctx->spilling) {
++      util_dynarray_foreach (&ctx->blocks[block->index].next_use_start,
++                             struct next_use_entry, entry)
++         ctx->distances[entry->name] = UINT_MAX;
+    }
+ 
+    foreach_instr (instr, &block->instr_list) {
+diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
+index f55ef5a..6d571f5 100644
+--- a/src/freedreno/vulkan/tu_autotune.cc
++++ b/src/freedreno/vulkan/tu_autotune.cc
+@@ -1891,6 +1891,12 @@ tu_autotune::get_optimal_mode(struct tu_cmd_buffer *cmd_buffer, rp_ctx_t *rp_ctx
+          early_return_reason = "TU_AUTOTUNE_ALGO=prefer_sysmem";
+          return render_mode::SYSMEM;
+       }
++      /* NixBox: every tile walks through all draws again, and with tens of thousands of them the visibility streams of
++       * the binning pass come out wrong (parts of the picture black or in another place). */
++      if (rp_state->drawcall_count >= 400) {
++         early_return_reason = "Many draw calls";
++         return render_mode::SYSMEM;
++      }
+       return std::nullopt;
+    }();
+ 
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index 0f00916..c066e8d 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -150,13 +150,11 @@ tu_EnumerateInstanceVersion(uint32_t *pApiVersion)
+ static const struct vk_instance_extension_table tu_instance_extensions_supported = { .table = {
+    .KHR_device_group_creation           = true,
+ #ifdef VK_USE_PLATFORM_DISPLAY_KHR
+-   .KHR_display                         = true,
+ #endif
+    .KHR_external_fence_capabilities     = true,
+    .KHR_external_memory_capabilities    = true,
+    .KHR_external_semaphore_capabilities = true,
+ #ifdef VK_USE_PLATFORM_DISPLAY_KHR
+-   .KHR_get_display_properties2         = true,
+ #endif
+    .KHR_get_physical_device_properties2 = true,
+ #ifdef TU_USE_WSI_PLATFORM
+@@ -175,7 +173,6 @@ static const struct vk_instance_extension_table tu_instance_extensions_supported
+    .KHR_xlib_surface                    = true,
+ #endif
+ #ifdef VK_USE_PLATFORM_DISPLAY_KHR
+-   .EXT_acquire_drm_display             = true,
+ #endif
+ #ifdef VK_USE_PLATFORM_XLIB_XRANDR_EXT
+    .EXT_acquire_xlib_display            = true,
+@@ -183,8 +180,6 @@ static const struct vk_instance_extension_table tu_instance_extensions_supported
+    .EXT_debug_report                    = true,
+    .EXT_debug_utils                     = true,
+ #ifdef VK_USE_PLATFORM_DISPLAY_KHR
+-   .EXT_direct_mode_display             = true,
+-   .EXT_display_surface_counter         = true,
+ #endif
+ #ifndef VK_USE_PLATFORM_WIN32_KHR
+    .EXT_headless_surface                = true,
+@@ -342,7 +337,6 @@ get_device_extensions(const struct tu_physical_device *device,
+       .EXT_device_address_binding_report = true,
+       .EXT_device_memory_report = true,
+ #ifdef VK_USE_PLATFORM_DISPLAY_KHR
+-      .EXT_display_control = true,
+ #endif
+       .EXT_dynamic_rendering_unused_attachments = true,
+       .EXT_extended_dynamic_state = true,
+@@ -3428,6 +3422,8 @@ tu_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    fd_perfcntr_state_free(device->perfcntrs);
+ 
+    tu_bo_suballocator_finish(&device->pipeline_suballoc);
++   if (device->kgsl_busy_state > 0)
++      tu_suballoc_bo_free(&device->kgsl_profiling_suballoc, &device->kgsl_busy_bo);
+    tu_bo_suballocator_finish(&device->kgsl_profiling_suballoc);
+    tu_bo_suballocator_finish(&device->event_suballoc);
+    tu_bo_suballocator_finish(&device->vis_stream_suballocator);
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 1ff7b80..c98efef 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -356,6 +356,11 @@ struct tu_device
+     * each submission.
+     */
+    struct tu_suballocator kgsl_profiling_suballoc;
++   /* NixBox: the GPU time of recent submits, added up for all programs */
++   struct tu_suballoc_bo kgsl_busy_bo;
++   uint64_t kgsl_busy_pending;
++   unsigned kgsl_busy_next;
++   int kgsl_busy_state;
+    mtx_t kgsl_profiling_mutex;
+ 
+    /* VkEvent BO suballocator.  Synchronized by event_mutex.
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index 5ff28b1..9419969 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -17,6 +17,7 @@
+ #include "msm_kgsl.h"
+ 
+ #include "util/libsync.h"
++#include "util/list.h"
+ #include "util/os_file.h"
+ #include "util/timespec.h"
+ #include "util/u_debug.h"
+@@ -1237,12 +1238,115 @@ fail:
+    return result;
+ }
+ 
++/* What an opaque FD stands for: the state of a semaphore or fence that several
++ * devices of this process share. KGSL has no object like that, so it lives
++ * here; the FD is a memory file that holds its number. Another process cannot
++ * import it, and is told so. The state never points to a queue, whose device
++ * may be gone before the others.
++ */
++struct kgsl_shared_sync
++{
++   struct list_head link;
++   uint64_t tag[2]; /* process, number */
++   uint32_t refs;
++   int id_fd;
++   struct kgsl_syncobj syncobj;
++};
++
++static pthread_mutex_t kgsl_shared_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t kgsl_shared_cond; /* on the monotonic clock */
++static struct list_head kgsl_shared_list;
++static uint64_t kgsl_shared_count;
++
++static void
++kgsl_shared_init_once(void)
++{
++   pthread_condattr_t attr;
++   pthread_condattr_init(&attr);
++   pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
++   pthread_cond_init(&kgsl_shared_cond, &attr);
++   pthread_condattr_destroy(&attr);
++   list_inithead(&kgsl_shared_list);
++}
++
++static void
++kgsl_shared_lock(void)
++{
++   static pthread_once_t once = PTHREAD_ONCE_INIT;
++   pthread_once(&once, kgsl_shared_init_once);
++   pthread_mutex_lock(&kgsl_shared_mutex);
++}
++
++static void
++kgsl_shared_unref(struct kgsl_shared_sync *shared)
++{
++   if (!shared)
++      return;
++   kgsl_shared_lock();
++   if (--shared->refs == 0) {
++      list_del(&shared->link);
++      kgsl_syncobj_destroy(&shared->syncobj);
++      close(shared->id_fd);
++      free(shared);
++   }
++   pthread_mutex_unlock(&kgsl_shared_mutex);
++}
++
+ struct vk_kgsl_syncobj
+ {
+    struct vk_sync vk;
+-   struct kgsl_syncobj syncobj;
++   struct kgsl_syncobj syncobj; /* with `shared`, a copy: pull before reading, push after writing */
++   struct kgsl_shared_sync *shared;
+ };
+ 
++/* Waits until `abs_timeout_ns` for somebody to submit the signal. */
++static VkResult
++kgsl_shared_pull(struct tu_device *device, struct vk_kgsl_syncobj *s, uint64_t abs_timeout_ns)
++{
++   if (!s->shared)
++      return VK_SUCCESS;
++
++   kgsl_shared_lock();
++   struct timespec abstime;
++   timespec_from_nsec(&abstime, abs_timeout_ns);
++   int ret = 0;
++   while (s->shared->syncobj.state == KGSL_SYNCOBJ_STATE_UNSIGNALED && abs_timeout_ns && ret == 0) {
++      ret = abs_timeout_ns >= INT64_MAX ? pthread_cond_wait(&kgsl_shared_cond, &kgsl_shared_mutex)
++                                        : pthread_cond_timedwait(&kgsl_shared_cond, &kgsl_shared_mutex, &abstime);
++   }
++   kgsl_syncobj_reset(&s->syncobj);
++   VkResult result = kgsl_syncobj_dup(device, &s->shared->syncobj, &s->syncobj);
++   pthread_mutex_unlock(&kgsl_shared_mutex);
++   return result;
++}
++
++static VkResult
++kgsl_shared_push(struct tu_device *device, struct vk_kgsl_syncobj *s)
++{
++   if (!s->shared)
++      return VK_SUCCESS;
++
++   struct kgsl_syncobj copy;
++   if (s->syncobj.state == KGSL_SYNCOBJ_STATE_TS) {
++      kgsl_syncobj_init(&copy, false);
++      copy.fd = kgsl_syncobj_ts_to_fd(&s->syncobj);
++      if (copy.fd < 0)
++         return kgsl_sync_error(device, "timestamp fence export", errno);
++      copy.state = KGSL_SYNCOBJ_STATE_FD;
++   } else {
++      VkResult result = kgsl_syncobj_dup(device, &s->syncobj, &copy);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   kgsl_shared_lock();
++   kgsl_syncobj_reset(&s->shared->syncobj);
++   s->shared->syncobj = copy;
++   pthread_cond_broadcast(&kgsl_shared_cond);
++   pthread_mutex_unlock(&kgsl_shared_mutex);
++   return VK_SUCCESS;
++}
++
+ static VkResult
+ vk_kgsl_sync_init(struct vk_device *device,
+                   struct vk_sync *sync,
+@@ -1250,6 +1354,7 @@ vk_kgsl_sync_init(struct vk_device *device,
+ {
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
+    kgsl_syncobj_init(&s->syncobj, initial_value != 0);
++   s->shared = NULL;
+    return VK_SUCCESS;
+ }
+ 
+@@ -1258,6 +1363,7 @@ vk_kgsl_sync_finish(struct vk_device *device, struct vk_sync *sync)
+ {
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
+    kgsl_syncobj_destroy(&s->syncobj);
++   kgsl_shared_unref(s->shared);
+ }
+ 
+ static VkResult
+@@ -1265,7 +1371,7 @@ vk_kgsl_sync_reset(struct vk_device *device, struct vk_sync *sync)
+ {
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
+    kgsl_syncobj_reset(&s->syncobj);
+-   return VK_SUCCESS;
++   return kgsl_shared_push(container_of(device, struct tu_device, vk), s);
+ }
+ 
+ static VkResult
+@@ -1275,10 +1381,15 @@ vk_kgsl_sync_move(struct vk_device *device,
+ {
+    struct vk_kgsl_syncobj *d = container_of(dst, struct vk_kgsl_syncobj, vk);
+    struct vk_kgsl_syncobj *s = container_of(src, struct vk_kgsl_syncobj, vk);
++   struct tu_device *dev = container_of(device, struct tu_device, vk);
++   VkResult result = kgsl_shared_pull(dev, s, 0);
++   if (result != VK_SUCCESS)
++      return result;
+    kgsl_syncobj_reset(&d->syncobj);
+    d->syncobj = s->syncobj;
+    kgsl_syncobj_init(&s->syncobj, false);
+-   return VK_SUCCESS;
++   result = kgsl_shared_push(dev, s);
++   return result != VK_SUCCESS ? result : kgsl_shared_push(dev, d);
+ }
+ 
+ static VkResult
+@@ -1294,6 +1405,11 @@ vk_kgsl_sync_wait(struct vk_device *_device,
+    if (wait_flags & VK_SYNC_WAIT_PENDING)
+       return VK_SUCCESS;
+ 
++   VkResult result = kgsl_shared_pull(device, s, abs_timeout_ns);
++   if (result != VK_SUCCESS)
++      return result;
++   if (s->shared && s->syncobj.state == KGSL_SYNCOBJ_STATE_UNSIGNALED)
++      return VK_TIMEOUT;
+    return kgsl_syncobj_wait(device, &s->syncobj, abs_timeout_ns);
+ }
+ 
+@@ -1312,6 +1428,10 @@ vk_kgsl_sync_wait_many(struct vk_device *_device,
+    if (wait_flags & VK_SYNC_WAIT_ANY) {
+       struct kgsl_syncobj *syncobjs[wait_count];
+       for (uint32_t i = 0; i < wait_count; i++) {
++         VkResult result =
++            kgsl_shared_pull(device, container_of(waits[i].sync, struct vk_kgsl_syncobj, vk), 0);
++         if (result != VK_SUCCESS)
++            return result;
+          syncobjs[i] =
+             &container_of(waits[i].sync, struct vk_kgsl_syncobj, vk)->syncobj;
+       }
+@@ -1320,11 +1440,8 @@ vk_kgsl_sync_wait_many(struct vk_device *_device,
+                                    abs_timeout_ns);
+    } else {
+       for (uint32_t i = 0; i < wait_count; i++) {
+-         struct vk_kgsl_syncobj *s =
+-            container_of(waits[i].sync, struct vk_kgsl_syncobj, vk);
+-
+          VkResult result =
+-            kgsl_syncobj_wait(device, &s->syncobj, abs_timeout_ns);
++            vk_kgsl_sync_wait(_device, waits[i].sync, 0, wait_flags, abs_timeout_ns);
+          if (result != VK_SUCCESS)
+             return result;
+       }
+@@ -1346,7 +1463,8 @@ vk_kgsl_sync_import_sync_file(struct vk_device *device,
+          return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+       }
+    }
+-   return kgsl_syncobj_import(&s->syncobj, fd);
++   VkResult result = kgsl_syncobj_import(&s->syncobj, fd);
++   return result != VK_SUCCESS ? result : kgsl_shared_push(container_of(device, struct tu_device, vk), s);
+ }
+ 
+ static VkResult
+@@ -1355,9 +1473,81 @@ vk_kgsl_sync_export_sync_file(struct vk_device *device,
+                               int *pFd)
+ {
+    struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
++   VkResult result = kgsl_shared_pull(container_of(device, struct tu_device, vk), s, 0);
++   if (result != VK_SUCCESS)
++      return result;
+    return kgsl_syncobj_export(container_of(device, struct tu_device, vk), &s->syncobj, pFd);
+ }
+ 
++static VkResult
++vk_kgsl_sync_import_opaque_fd(struct vk_device *device,
++                              struct vk_sync *sync,
++                              int fd)
++{
++   struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
++   struct kgsl_shared_sync *found = NULL;
++   uint64_t tag[2];
++
++   if (pread(fd, tag, sizeof(tag), 0) == sizeof(tag) && tag[0] == (uint64_t) getpid()) {
++      kgsl_shared_lock();
++      list_for_each_entry(struct kgsl_shared_sync, shared, &kgsl_shared_list, link) {
++         if (shared->tag[1] == tag[1]) {
++            found = shared;
++            found->refs++;
++            break;
++         }
++      }
++      pthread_mutex_unlock(&kgsl_shared_mutex);
++   }
++   if (!found)
++      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++
++   kgsl_shared_unref(s->shared);
++   s->shared = found;
++   kgsl_syncobj_reset(&s->syncobj);
++   return VK_SUCCESS;
++}
++
++static VkResult
++vk_kgsl_sync_export_opaque_fd(struct vk_device *device,
++                              struct vk_sync *sync,
++                              int *pFd)
++{
++   struct vk_kgsl_syncobj *s = container_of(sync, struct vk_kgsl_syncobj, vk);
++   struct tu_device *dev = container_of(device, struct tu_device, vk);
++
++   if (!s->shared) {
++      struct kgsl_shared_sync *shared = static_cast<struct kgsl_shared_sync *>(calloc(1, sizeof(*shared)));
++      if (!shared)
++         return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++      kgsl_syncobj_init(&shared->syncobj, false);
++      shared->refs = 1;
++      shared->tag[0] = getpid();
++      shared->tag[1] = p_atomic_inc_return(&kgsl_shared_count);
++      shared->id_fd = memfd_create("kgsl-semaphore", MFD_CLOEXEC);
++      if (shared->id_fd < 0 || pwrite(shared->id_fd, shared->tag, sizeof(shared->tag), 0) != sizeof(shared->tag)) {
++         VkResult result = kgsl_sync_error(dev, "opaque FD creation", errno);
++         if (shared->id_fd >= 0)
++            close(shared->id_fd);
++         free(shared);
++         return result;
++      }
++
++      kgsl_shared_lock();
++      list_add(&shared->link, &kgsl_shared_list);
++      pthread_mutex_unlock(&kgsl_shared_mutex);
++
++      s->shared = shared;
++      VkResult result = kgsl_shared_push(dev, s);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   *pFd = os_dupfd_cloexec(s->shared->id_fd);
++   return *pFd < 0 ? kgsl_sync_error(dev, "opaque FD export", errno) : VK_SUCCESS;
++}
++
+ const struct vk_sync_type vk_kgsl_sync_type = {
+    .size = sizeof(struct vk_kgsl_syncobj),
+    .features = static_cast<enum vk_sync_features>(
+@@ -1374,6 +1564,8 @@ const struct vk_sync_type vk_kgsl_sync_type = {
+    .move = vk_kgsl_sync_move,
+    .wait = vk_kgsl_sync_wait,
+    .wait_many = vk_kgsl_sync_wait_many,
++   .import_opaque_fd = vk_kgsl_sync_import_opaque_fd,
++   .export_opaque_fd = vk_kgsl_sync_export_opaque_fd,
+    .import_sync_file = vk_kgsl_sync_import_sync_file,
+    .export_sync_file = vk_kgsl_sync_export_sync_file,
+ };
+@@ -1495,8 +1687,83 @@ kgsl_bind_finalize(struct tu_kgsl_queue_submit *submit)
+    }
+ }
+ 
++/* NixBox: Android hides from apps how busy the GPU is. The kernel does tell a program when its own work ran, and here all programs
++ * add that up in one shared page, which the system turns into the usual gpu_busy_percentage. */
++struct kgsl_busy_page {
++   uint64_t busy_ns, last_retired;
++};
++
++static struct kgsl_busy_page *
++kgsl_busy_page_get(void)
++{
++   static struct kgsl_busy_page *page;
++   static once_flag once = ONCE_FLAG_INIT;
++   call_once(&once, []() {
++      int fd = open("/dev/shm/nixbox-gpu", O_RDWR | O_CLOEXEC);
++      struct stat st;
++      if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size >= 4096) {
++         void *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++         if (p != MAP_FAILED)
++            page = (struct kgsl_busy_page *) p;
++      }
++      if (fd >= 0)
++         close(fd);
++   });
++   return page;
++}
++
++static const unsigned KGSL_BUSY_SLOTS = 64;
++
++/* Counts the submits that have ended and returns a free slot for the next one, or -1. */
++static int
++kgsl_busy_slot(struct tu_device *dev)
++{
++   struct kgsl_busy_page *page = kgsl_busy_page_get();
++   if (!page || dev->kgsl_busy_state < 0)
++      return -1;
++
++   mtx_lock(&dev->kgsl_profiling_mutex);
++   int slot = -1;
++   if (!dev->kgsl_busy_state)
++      dev->kgsl_busy_state =
++         tu_suballoc_bo_alloc(&dev->kgsl_busy_bo, &dev->kgsl_profiling_suballoc,
++                              KGSL_BUSY_SLOTS * sizeof(struct kgsl_cmdbatch_profiling_buffer), 64) == VK_SUCCESS ? 1 : -1;
++   if (dev->kgsl_busy_state > 0) {
++      struct kgsl_cmdbatch_profiling_buffer *all =
++         (struct kgsl_cmdbatch_profiling_buffer *) tu_suballoc_bo_map(&dev->kgsl_busy_bo);
++      uint64_t pending = dev->kgsl_busy_pending;
++      while (pending) {
++         unsigned n = dev->kgsl_busy_next;
++         uint64_t rot = n ? ((pending >> n) | (pending << (64 - n))) : pending;
++         unsigned i = (n + (unsigned)ffsll(rot) - 1) & 63;
++         pending &= ~BITFIELD64_BIT(i);
++         uint64_t end = p_atomic_read(&all[i].gpu_ticks_retired);
++         if (!end)
++            continue;
++         dev->kgsl_busy_pending &= ~BITFIELD64_BIT(i);
++         uint64_t start = p_atomic_read(&all[i].gpu_ticks_submitted), last = p_atomic_read(&page->last_retired);
++         /* Work of two programs can overlap; count that time once. A clock that went back began anew. */
++         if (last > start && last - start < 19200000)
++            start = last;
++         if (end > start && end - start < 10 * 19200000ull) {
++            p_atomic_set(&page->last_retired, end);
++            p_atomic_add(&page->busy_ns, tu_device_ticks_to_ns(dev, end - start));
++         }
++      }
++      unsigned i = dev->kgsl_busy_next % KGSL_BUSY_SLOTS;
++      if (!(dev->kgsl_busy_pending & BITFIELD64_BIT(i))) {
++         memset(&all[i], 0, sizeof(all[i]));
++         dev->kgsl_busy_pending |= BITFIELD64_BIT(i);
++         dev->kgsl_busy_next = (i + 1) % KGSL_BUSY_SLOTS;
++         slot = i;
++      }
++   }
++   mtx_unlock(&dev->kgsl_profiling_mutex);
++   return slot;
++}
++
+ static VkResult
+-kgsl_queue_submit(struct tu_queue *queue, void *_submit,
++kgsl_queue_submit_unshared(struct tu_queue *queue, void *_submit,
+                   struct vk_sync_wait *waits, uint32_t wait_count,
+                   struct vk_sync_signal *signals, uint32_t signal_count,
+                   struct tu_u_trace_submission_data *u_trace_submission_data)
+@@ -1674,7 +1941,19 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+          .context_id = queue->msm_queue_id,
+       };
+ 
+-      if (profiling_buffer) {
++      const int busy = profiling_buffer || !req.numcmds ? -1 : kgsl_busy_slot(queue->device);
++      if (busy >= 0) {
++         struct tu_suballoc_bo *bo = &queue->device->kgsl_busy_bo;
++         profile_obj = (struct kgsl_command_object) {
++            .offset = bo->iova - bo->bo->iova + busy * sizeof(struct kgsl_cmdbatch_profiling_buffer),
++            .gpuaddr = bo->bo->iova,
++            .size = sizeof(struct kgsl_cmdbatch_profiling_buffer),
++            .flags = KGSL_OBJLIST_MEMOBJ | KGSL_OBJLIST_PROFILE,
++            .id = bo->bo->gem_handle,
++         };
++      }
++
++      if (profiling_buffer || busy >= 0) {
+          req.flags |= KGSL_CMDBATCH_PROFILING;
+          req.objlist = reinterpret_cast<uintptr_t>(&profile_obj);
+          req.objsize = sizeof(profile_obj);
+@@ -1800,6 +2079,34 @@ fail_submit:
+    return result;
+ }
+ 
++static VkResult
++kgsl_queue_submit(struct tu_queue *queue, void *submit,
++                  struct vk_sync_wait *waits, uint32_t wait_count,
++                  struct vk_sync_signal *signals, uint32_t signal_count,
++                  struct tu_u_trace_submission_data *u_trace_submission_data)
++{
++   for (uint32_t i = 0; i < wait_count; i++) {
++      struct vk_kgsl_syncobj *s = container_of(waits[i].sync, struct vk_kgsl_syncobj, vk);
++      if (!s->shared)
++         continue;
++      /* The other device has been told to signal it, perhaps in a thread. */
++      VkResult result = kgsl_shared_pull(queue->device, s, os_time_get_absolute_timeout(2000000000ull));
++      if (result != VK_SUCCESS)
++         return result;
++      if (s->syncobj.state == KGSL_SYNCOBJ_STATE_UNSIGNALED) {
++         mesa_loge("kgsl: waiting for a shared semaphore that nobody signals");
++         kgsl_syncobj_init(&s->syncobj, true);
++      }
++   }
++
++   VkResult result = kgsl_queue_submit_unshared(queue, submit, waits, wait_count,
++                                                signals, signal_count, u_trace_submission_data);
++
++   for (uint32_t i = 0; i < signal_count && result == VK_SUCCESS; i++)
++      result = kgsl_shared_push(queue->device, container_of(signals[i].sync, struct vk_kgsl_syncobj, vk));
++   return result;
++}
++
+ static VkResult
+ kgsl_device_init(struct tu_device *dev)
+ {
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 654c823..97ee0dc 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -32,6 +32,81 @@
+ #include "tu_pass.h"
+ #include "tu_rmv.h"
+ 
++#include <errno.h>
++#include <sys/resource.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++
++
++namespace {
++
++struct tu_compile_limits {
++   mtx_t mtx;
++   cnd_t cnd;
++   int active;
++   int max_threads;
++   int nice_val;
++};
++
++static struct tu_compile_limits tu_compile_limits;
++static once_flag tu_compile_limits_once = ONCE_FLAG_INIT;
++
++static void
++tu_compile_limits_init(void)
++{
++   mtx_init(&tu_compile_limits.mtx, mtx_plain);
++   cnd_init(&tu_compile_limits.cnd);
++   const char *n = os_get_option("TU_COMPILE_NICE");
++   tu_compile_limits.nice_val = n ? atoi(n) : 0;
++   const char *t = os_get_option("TU_COMPILE_THREADS");
++   tu_compile_limits.max_threads = t ? atoi(t) : 0;
++}
++
++struct tu_compile_guard {
++   bool slot = false;
++   bool reniced = false;
++   int old_nice = 0;
++   pid_t tid = 0;
++
++   tu_compile_guard()
++   {
++      call_once(&tu_compile_limits_once, tu_compile_limits_init);
++      if (tu_compile_limits.nice_val <= 0 && tu_compile_limits.max_threads <= 0)
++         return;
++      tid = syscall(SYS_gettid);
++      if (tid == getpid())
++         return;
++      if (tu_compile_limits.nice_val > 0) {
++         errno = 0;
++         old_nice = getpriority(PRIO_PROCESS, tid);
++         if (errno == 0 && old_nice < tu_compile_limits.nice_val)
++            reniced = setpriority(PRIO_PROCESS, tid, tu_compile_limits.nice_val) == 0;
++      }
++      if (tu_compile_limits.max_threads > 0) {
++         mtx_lock(&tu_compile_limits.mtx);
++         while (tu_compile_limits.active >= tu_compile_limits.max_threads)
++            cnd_wait(&tu_compile_limits.cnd, &tu_compile_limits.mtx);
++         tu_compile_limits.active++;
++         mtx_unlock(&tu_compile_limits.mtx);
++         slot = true;
++      }
++   }
++
++   ~tu_compile_guard()
++   {
++      if (slot) {
++         mtx_lock(&tu_compile_limits.mtx);
++         tu_compile_limits.active--;
++         cnd_signal(&tu_compile_limits.cnd);
++         mtx_unlock(&tu_compile_limits.mtx);
++      }
++      if (reniced)
++         setpriority(PRIO_PROCESS, tid, old_nice);
++   }
++};
++
++} /* namespace */
++
+ /* Emit IB that preloads the descriptors that the shader uses */
+ 
+ static void
+@@ -2018,6 +2093,8 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+          return VK_PIPELINE_COMPILE_REQUIRED;
+       }
+ 
++      tu_compile_guard compile_guard;
++
+       result = tu_compile_shaders(builder->device,
+                                   builder->create_flags,
+                                   stage_infos,
+@@ -2029,7 +2106,9 @@ tu_pipeline_builder_compile_shaders(struct tu_pipeline_builder *builder,
+                                   executable_info ? nir_initial_disasm : NULL,
+                                   pipeline->executables_mem_ctx,
+                                   retain_nir ? post_link_nir : NULL,
+-                                  stage_feedbacks);
++                                  stage_feedbacks,
++                                  pipeline->type == TU_PIPELINE_GRAPHICS &&
++                                     builder->num_libraries == 0);
+ 
+       if (result != VK_SUCCESS)
+          goto fail;
+@@ -5056,6 +5135,8 @@ tu_compute_pipeline_create(VkDevice device,
+          goto fail;
+       }
+ 
++      tu_compile_guard compile_guard;
++
+       struct ir3_shader_key ir3_key = {};
+ 
+       nir_shader *nir = tu_spirv_to_nir(dev, pipeline_mem_ctx, flags,
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index 7ec0989..ad02dd1 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3670,17 +3670,18 @@ tu_lower_nir(struct tu_device *dev,
+       lower_alpha_to_coverage(nir);
+ }
+ 
+-VkResult
+-tu_shader_create(struct tu_device *dev,
+-                 struct tu_shader **shader_out,
+-                 nir_shader *nir,
+-                 const struct tu_shader_key *key,
+-                 const struct tu_shader_info *info,
+-                 const struct ir3_shader_key *ir3_key,
+-                 const void *key_data,
+-                 size_t key_size,
+-                 struct tu_pipeline_layout *layout,
+-                 bool executable_info)
++static VkResult
++tu_shader_create_impl(struct tu_device *dev,
++                      struct tu_shader **shader_out,
++                      nir_shader *nir,
++                      const struct tu_shader_key *key,
++                      const struct tu_shader_info *info,
++                      const struct ir3_shader_key *ir3_key,
++                      const void *key_data,
++                      size_t key_size,
++                      struct tu_pipeline_layout *layout,
++                      bool executable_info,
++                      struct ir3_shader **deferred_ir3_out)
+ {
+    struct tu_shader *shader = tu_shader_init(dev, key_data, key_size);
+ 
+@@ -3758,15 +3759,21 @@ tu_shader_create(struct tu_device *dev,
+    shader->variant =
+       ir3_shader_create_variant(ir3_shader, ir3_key, executable_info);
+ 
+-   if (ir3_exceeds_safe_constlen(shader->variant)) {
+-      struct ir3_shader_key safe_constlen_key = *ir3_key;
+-      safe_constlen_key.safe_constlen = true;
+-      shader->safe_const_variant =
+-         ir3_shader_create_variant(ir3_shader, &safe_constlen_key,
+-                                   executable_info);
+-   }
++   if (deferred_ir3_out && ir3_exceeds_safe_constlen(shader->variant)) {
++      *deferred_ir3_out = ir3_shader;
++   } else {
++      if (ir3_exceeds_safe_constlen(shader->variant)) {
++         struct ir3_shader_key safe_constlen_key = *ir3_key;
++         safe_constlen_key.safe_constlen = true;
++         shader->safe_const_variant =
++            ir3_shader_create_variant(ir3_shader, &safe_constlen_key,
++                                      executable_info);
++      }
+ 
+-   ir3_shader_destroy(ir3_shader);
++      ir3_shader_destroy(ir3_shader);
++      if (deferred_ir3_out)
++         *deferred_ir3_out = NULL;
++   }
+ 
+    shader->view_mask = key->multiview_mask;
+ 
+@@ -3833,16 +3840,39 @@ tu_shader_create(struct tu_device *dev,
+       break;
+    }
+ 
+-   VkResult result = tu_upload_shader(dev, shader);
+-   if (result != VK_SUCCESS) {
+-      vk_free(&dev->vk.alloc, shader);
+-      return result;
++   if (!deferred_ir3_out || !*deferred_ir3_out) {
++      VkResult result = tu_upload_shader(dev, shader);
++      if (result != VK_SUCCESS) {
++         if (shader->variant)
++            ralloc_free(const_cast<struct ir3_shader_variant *>(shader->variant));
++         if (shader->safe_const_variant)
++            ralloc_free(const_cast<struct ir3_shader_variant *>(shader->safe_const_variant));
++         vk_free(&dev->vk.alloc, shader);
++         return result;
++      }
+    }
+ 
+    *shader_out = shader;
+    return VK_SUCCESS;
+ }
+ 
++VkResult
++tu_shader_create(struct tu_device *dev,
++                 struct tu_shader **shader_out,
++                 nir_shader *nir,
++                 const struct tu_shader_key *key,
++                 const struct tu_shader_info *info,
++                 const struct ir3_shader_key *ir3_key,
++                 const void *key_data,
++                 size_t key_size,
++                 struct tu_pipeline_layout *layout,
++                 bool executable_info)
++{
++   return tu_shader_create_impl(dev, shader_out, nir, key, info, ir3_key,
++                                key_data, key_size, layout, executable_info,
++                                NULL);
++}
++
+ static void
+ link_opts(nir_shader *shader, void *data)
+ {
+@@ -3913,10 +3943,15 @@ tu_compile_shaders(struct tu_device *device,
+                    char **nir_initial_disasm,
+                    void *nir_initial_disasm_mem_ctx,
+                    nir_shader **nir_out,
+-                   VkPipelineCreationFeedback *stage_feedbacks)
++                   VkPipelineCreationFeedback *stage_feedbacks,
++                   bool complete_pipeline)
+ {
+    struct ir3_shader_key ir3_key = {};
+    struct tu_shader_info info[MESA_SHADER_STAGES] = {};
++   struct ir3_shader *deferred_ir3[MESA_SHADER_STAGES] = {};
++   bool any_deferred = false;
++   const bool defer_safe_const =
++      complete_pipeline && !(pipeline_flags & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR) && !nir_out;
+    VkResult result = VK_SUCCESS;
+    void *mem_ctx = ralloc_context(NULL);
+ 
+@@ -4055,23 +4090,82 @@ tu_compile_shaders(struct tu_device *device,
+       memcpy(shader_blake3, pipeline_blake3, BLAKE3_KEY_LEN);
+       shader_blake3[BLAKE3_KEY_LEN] = static_cast<unsigned char>(stage);
+ 
+-      result = tu_shader_create(device,
+-                                &shaders[stage], nir[stage], &keys[stage],
+-                                &info[stage],
+-                                &ir3_key, shader_blake3, sizeof(shader_blake3),
+-                                layout, !!nir_initial_disasm);
++      result = tu_shader_create_impl(device,
++                                     &shaders[stage], nir[stage], &keys[stage],
++                                     &info[stage],
++                                     &ir3_key, shader_blake3, sizeof(shader_blake3),
++                                     layout, !!nir_initial_disasm,
++                                     defer_safe_const ? &deferred_ir3[stage] : NULL);
+       if (result != VK_SUCCESS) {
+          goto fail;
+       }
+ 
++      if (deferred_ir3[stage])
++         any_deferred = true;
++
+       stage_feedbacks[stage].duration += os_time_get_nano() - stage_start;
+    }
+ 
++   if (any_deferred) {
++      const struct ir3_shader_variant *variants[MESA_SHADER_STAGES] = {};
++      for (mesa_shader_stage stage = MESA_SHADER_VERTEX; stage < MESA_SHADER_STAGES;
++           stage = static_cast<mesa_shader_stage>(stage + 1)) {
++         if (shaders[stage])
++            variants[stage] = shaders[stage]->variant;
++      }
++
++      uint32_t safe_variants = ir3_trim_constlen(variants, device->compiler);
++
++      for (mesa_shader_stage stage = MESA_SHADER_VERTEX; stage < MESA_SHADER_STAGES;
++           stage = static_cast<mesa_shader_stage>(stage + 1)) {
++         if (!deferred_ir3[stage])
++            continue;
++
++         int64_t stage_start = os_time_get_nano();
++
++         if (safe_variants & (1u << stage)) {
++            struct ir3_shader_key safe_constlen_key = ir3_key;
++            safe_constlen_key.safe_constlen = true;
++            shaders[stage]->safe_const_variant =
++               ir3_shader_create_variant(deferred_ir3[stage], &safe_constlen_key,
++                                         !!nir_initial_disasm);
++         }
++
++         ir3_shader_destroy(deferred_ir3[stage]);
++         deferred_ir3[stage] = NULL;
++
++         result = tu_upload_shader(device, shaders[stage]);
++         stage_feedbacks[stage].duration += os_time_get_nano() - stage_start;
++         if (result != VK_SUCCESS) {
++            if (shaders[stage]->variant)
++               ralloc_free(const_cast<struct ir3_shader_variant *>(shaders[stage]->variant));
++            if (shaders[stage]->safe_const_variant)
++               ralloc_free(const_cast<struct ir3_shader_variant *>(shaders[stage]->safe_const_variant));
++            vk_free(&device->vk.alloc, shaders[stage]);
++            shaders[stage] = NULL;
++            goto fail;
++         }
++      }
++   }
++
+    ralloc_free(mem_ctx);
+ 
+    return VK_SUCCESS;
+ 
+ fail:
++   for (mesa_shader_stage stage = MESA_SHADER_VERTEX; stage < MESA_SHADER_STAGES;
++        stage = static_cast<mesa_shader_stage>(stage + 1)) {
++      if (deferred_ir3[stage]) {
++         ir3_shader_destroy(deferred_ir3[stage]);
++         if (shaders[stage]) {
++            if (shaders[stage]->variant)
++               ralloc_free(const_cast<struct ir3_shader_variant *>(shaders[stage]->variant));
++            vk_free(&device->vk.alloc, shaders[stage]);
++            shaders[stage] = NULL;
++         }
++      }
++   }
++
+    ralloc_free(mem_ctx);
+ 
+    for (mesa_shader_stage stage = MESA_SHADER_VERTEX; stage < MESA_SHADER_STAGES;
+diff --git a/src/freedreno/vulkan/tu_shader.h b/src/freedreno/vulkan/tu_shader.h
+index e729d44..e36c0fa 100644
+--- a/src/freedreno/vulkan/tu_shader.h
++++ b/src/freedreno/vulkan/tu_shader.h
+@@ -263,7 +263,8 @@ tu_compile_shaders(struct tu_device *device,
+                    char **nir_initial_disasm,
+                    void *nir_initial_disasm_mem_ctx,
+                    nir_shader **nir_out,
+-                   VkPipelineCreationFeedback *stage_feedbacks);
++                   VkPipelineCreationFeedback *stage_feedbacks,
++                   bool complete_pipeline);
+ 
+ VkResult
+ tu_init_empty_shaders(struct tu_device *device);
+diff --git a/src/freedreno/vulkan/tu_wsi.cc b/src/freedreno/vulkan/tu_wsi.cc
+index 4db6d5e..47c9ebc 100644
+--- a/src/freedreno/vulkan/tu_wsi.cc
++++ b/src/freedreno/vulkan/tu_wsi.cc
+@@ -27,7 +27,7 @@ tu_wsi_can_present_on_device(VkPhysicalDevice physicalDevice, int fd)
+ {
+ #ifdef HAVE_LIBDRM
+    VK_FROM_HANDLE(tu_physical_device, pdevice, physicalDevice);
+-   return wsi_common_drm_devices_equal(fd, pdevice->local_fd);
++   return pdevice->local_fd >= 0 || wsi_common_drm_devices_equal(fd, pdevice->local_fd);
+ #else
+    return true;
+ #endif
+diff --git a/src/gallium/frontends/dri/kopper.c b/src/gallium/frontends/dri/kopper.c
+index a9bf91b..556f80d 100644
+--- a/src/gallium/frontends/dri/kopper.c
++++ b/src/gallium/frontends/dri/kopper.c
+@@ -68,7 +68,7 @@ kopper_init_screen(struct dri_screen *screen, bool driver_name_is_inferred)
+ 
+    bool success;
+ #ifdef HAVE_LIBDRM
+-   if (screen->fd != -1)
++   if (0)
+       success = pipe_loader_drm_probe_fd(&screen->dev, screen->fd, false);
+    else
+       success = pipe_loader_vk_probe_dri(&screen->dev);
+diff --git a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+index bea4d19..0fac808 100644
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -369,7 +369,7 @@ virgl_vtest_winsys_resource_create(struct virgl_winsys *vws,
+    }
+ 
+    res->res_handle = new_handle;
+-   if (map_front_private && res->ptr && res->dt) {
++   if (0) {
+       void *dt_map = vtws->sws->displaytarget_map(vtws->sws, res->dt, PIPE_MAP_READ_WRITE);
+       uint32_t shm_stride = util_format_get_stride(res->format, res->width);
+       util_copy_rect(res->ptr, res->format, shm_stride, 0, 0,
+diff --git a/src/vulkan/wsi/wsi_common_x11.c b/src/vulkan/wsi/wsi_common_x11.c
+index a3f7d03..5c3ece4 100644
+--- a/src/vulkan/wsi/wsi_common_x11.c
++++ b/src/vulkan/wsi/wsi_common_x11.c
+@@ -2008,6 +2008,7 @@ x11_needs_wait_for_fences(const struct wsi_device *wsi_device,
+                           struct wsi_x11_connection *wsi_conn,
+                           VkPresentModeKHR present_mode)
+ {
++   if (1) return true;
+    if (wsi_conn->is_xwayland) {
+       return false;
+    }

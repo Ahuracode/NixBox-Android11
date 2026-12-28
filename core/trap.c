@@ -274,6 +274,27 @@ static u32 peer_uid(int pid) {   // what a process believes to be
 struct later { long nr, a[6]; int open, close; u64 mask, set[2]; struct msghdr_ m; struct sockaddr_un u; char c[512]; };
 #define LATER 880
 _Static_assert(sizeof(struct later) <= LATER && LATER % 16 == 0, "LATER");
+// mmap with an address past 512 GB, where most phones have no user space; the filter sends only these here. V8 (Chromium, Electron, Node) reserves its
+// sandbox and asks for shared memory that way, and refuses shared memory that lies below the sandbox. The kernel ignores such an address and puts both
+// where it likes: without this, WebGPU ends in one of three starts of the browser, with no call that fails.
+static long far_mmap(long *a) {
+    const u64 G = 1ul << 30, top = 512 * G, size = a[1]; long r = SC(__NR_mmap, a[0], size, a[2], a[3], a[4], a[5]);
+#define BAD(x) ((x) < 0 && (x) > -4096)
+#define AT(at) SC(__NR_mmap, at, size, a[2], a[3] | MAP_FIXED_NOREPLACE, a[4], a[5])
+    if (BAD(r) || r == a[0] || (a[3] & (MAP_FIXED | MAP_FIXED_NOREPLACE))) return r;
+    if (size >= 64 * G && (int)a[4] < 0 && a[2] == PROT_NONE) {     // a sandbox: as low as it fits, to have space above it
+        if ((u64)r > 128 * G) for (u64 at = 4 * G; at + size <= 384 * G; at += 4 * G) { long x = AT(at); if (!BAD(x)) { SC(__NR_munmap, r, size); return x; } }
+    } else if ((int)a[4] >= 0 && (a[3] & MAP_SHARED) && size < 8 * G) {     // shared memory: near the top
+        u64 s = (u64)a[0] >> 12;
+        for (u64 room = 32 * G; room >= G && room > size; room >>= 1) for (int i = 0; i < 2; i++) {
+            s = s * 6364136223846793005ul + 1442695040888963407ul; long x = AT((top - room + (s >> 8) % (room - size)) & ~0xfffful);
+            if (!BAD(x)) { SC(__NR_munmap, r, size); return x; }
+        }
+    }
+    return r;
+#undef AT
+#undef BAD
+}
 static long later(struct later *l, int open, int nr, long a, long b, long c, long d, long e, long f) { l->nr = nr; l->open = open; l->a[0] = a; l->a[1] = b; l->a[2] = c; l->a[3] = d; l->a[4] = e; l->a[5] = f; return 0; }
 // Android forbids opening a memory file again through /proc/self/fd, which programs do to hand out a read-only one: this gives the same
 // file, though writable. Without it they fall back to files on the disk, or fail.
@@ -335,7 +356,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         if (nr == __NR_faccessat2 && (a[3] & AT_SYMLINK_NOFOLLOW)) { struct stat st; return SC(__NR_newfstatat, d, h, &st, AT_SYMLINK_NOFOLLOW); }
         r = SC(__NR_faccessat, d, h, a[2]);
         if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_faccessat, AT_FDCWD, c, a[2]); }
-        if (r == -EACCES && after(h, "/proc/")) { char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); if (!SC(__NR_faccessat, AT_FDCWD, c, a[2] & ~2)) return a[2] & 2 ? r : 0; }
+        if (r == -EACCES && after(h, "/proc/") || r < 0 && after(h, "/sys/")) { char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); if (!SC(__NR_faccessat, AT_FDCWD, c, a[2] & ~2)) return a[2] & 2 ? r : 0; }
         if (r == -EACCES && !S.id[EUID] && !(a[2] & 1)) r = SC(__NR_faccessat, d, h, 0);
         return r;
     case __NR_readlinkat: {
@@ -388,7 +409,9 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
     case __NR_inotify_add_watch: d = AT_FDCWD; if (!(h = host_path(b, &d, (char *)a[1]))) return -ENAMETOOLONG; return SC(nr, a[0], h, a[2]);
     case __NR_truncate: case __NR_statfs: case __NR_chdir: case __NR_setxattr: case __NR_lsetxattr: case __NR_getxattr: case __NR_lgetxattr:
     case __NR_listxattr: case __NR_llistxattr: case __NR_removexattr: case __NR_lremovexattr:
-        d = AT_FDCWD; if (!(h = host_path(b, &d, (char *)a[0]))) return -ENAMETOOLONG; r = SC(nr, h, a[1], a[2], a[3], a[4]); if (nr == __NR_statfs && !r) cgroup_statfs(0, h, (void *)a[1]);
+        d = AT_FDCWD; if (!(h = host_path(b, &d, (char *)a[0]))) return -ENAMETOOLONG;
+        if (nr == __NR_chdir && after(h, "/sys/") && SC(__NR_faccessat, d, h, 4 /* read */)) { char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); if (!SC(nr, c)) return 0; }      // hidden by Android: enter what stands in for it
+        r = SC(nr, h, a[1], a[2], a[3], a[4]); if (nr == __NR_statfs && !r) cgroup_statfs(0, h, (void *)a[1]);
         if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(nr, c, a[1], a[2], a[3], a[4]); }
         return r;
     case __NR_fsopen: return -EPERM;      // as for any user; systemd then does without
@@ -429,6 +452,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
     case __NR_seccomp: return -EINVAL;
     case __NR_lseek: r = SC(nr, a[0], a[1], a[2]); if (r == 0) hardware_rewound(d); return r;
     case __NR_kill: return -EPERM;                          // of -1: everything, also the app
+    case __NR_mmap: return far_mmap(a);
     case __NR_uname: { struct new_utsname *u = (void *)a[0]; r = SC(nr, u); if (!r) { put(u->nodename, "nixbox"); put(u->release, NIX_RELEASE); put(u->version, "#1 SMP PREEMPT NixBox"); put(u->domainname, "(none)"); } return r; }
     case __NR_sethostname: case __NR_setdomainname: return S.id[EUID] ? -EPERM : 0;
     case __NR_mount: case __NR_umount2: case __NR_pivot_root: case __NR_unshare: case __NR_setns: return -EPERM;
@@ -578,6 +602,7 @@ void install_filter(void) {
     JP(BPF_JEQ, __NR_ioctl, 0, tc + 3); LD(ARG(1)); for (int i = 0; i < tc; i++) JP(BPF_JEQ, ttys[i], 0, 0);
     ST(BPF_ALU | BPF_AND | BPF_K, 0xff00); JP(BPF_JEQ, 0x5600 /* 'V': cameras */, 0, 0);
     int seek = n; JP(BPF_JEQ, __NR_lseek, 0, 4); LD(ARG(2)); JP(BPF_JEQ, 0, 0, 0); LD(ARG(1)); JP(BPF_JEQ, 0, 0, 0);     // to the start
+    int far = n; JP(BPF_JEQ, __NR_mmap, 0, 2); LD(ARG(0) + 4); JP(BPF_JGE, 1 << 7, 0, 0);      // an address past 512 GB
     JP(BPF_JEQ, __NR_prctl, 1, 0); ST(BPF_RET | BPF_K, SECCOMP_RET_ALLOW); LD(ARG(0));
     int pfirst = n, pc = sizeof prctls; for (int i = 0; i < pc; i++) JP(BPF_JEQ, prctls[i], 0, 0);
     int allow = n; ST(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
@@ -601,6 +626,7 @@ void install_filter(void) {
     for (int i = 0; i < tc; i++) { int k = io + 2 + i; f[k].jt = check - k - 1; }
     { int k = io + 3 + tc; f[k].jt = check - k - 1; f[k].jf = allow - k - 1; } if (check - first > 255) die("filter too long", check);
     f[seek + 2].jf = allow - (seek + 2) - 1; f[seek + 4].jt = check - (seek + 4) - 1; f[seek + 4].jf = allow - (seek + 4) - 1;
+    f[far + 2].jt = check - (far + 2) - 1; f[far + 2].jf = allow - (far + 2) - 1;
     struct sock_fprog prog = { n, f };
     long r = SC(__NR_prctl, PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); if (r) die("no_new_privs", r);
     r = SC(__NR_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog); if (r) die("seccomp", r);

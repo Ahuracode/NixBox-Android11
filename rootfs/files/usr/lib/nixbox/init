@@ -7,12 +7,13 @@ chmod -R u+rwX /run/systemd /run/user 2>/dev/null; find /run -mindepth 1 -maxdep
 mkdir -p /run/{user/1000,dbus,lock,nixbox/cgroup,nixbox/cgid} /tmp/.X11-unix /tmp/.ICE-unix /dev/shm; chown 1000:1000 /run/user/1000
 chmod 700 /run/user/1000; chmod 1777 /tmp /tmp/.X11-unix /tmp/.ICE-unix /dev/shm; echo $$ > /run/nixbox/init.pid
 (cd /run/nixbox/cgroup; : > p; mv p cgroup.procs; : > cgroup.controllers; : > cgroup.subtree_control; printf 'populated 1\nfrozen 0\n' > cgroup.events)
+[ -e /etc/ld.so.cache ] || ldconfig
 [ -e /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 [ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
-echo "NIXBOX_DPI=${NIXBOX_DPI:-160}" > /run/nixbox/env
+printf 'NIXBOX_DPI=%s\nNIXBOX_GPU=%s\n' "${NIXBOX_DPI:-160}" "${NIXBOX_GPU:-kgsl}" > /run/nixbox/env
 # The console: what systemd says before its journal runs ends in boot.log
 rm -f /dev/console /dev/kmsg; script -qfc 'ln -s "$(tty)" /dev/console; exec sleep infinity' $L/boot.log </dev/null >/dev/null 2>&1 &
 for i in {1..100}; do [ -e /dev/console ] && break; sleep 0.02; done
-export container=nixbox; unset NIXBOX_DPI
+export container=nixbox; unset NIXBOX_DPI NIXBOX_GPU
 [ -z "$NIXBOX_NO_DESKTOP" ] || set -- --unit=multi-user.target
 exec /usr/lib/systemd/systemd --system --show-status=no "$@"

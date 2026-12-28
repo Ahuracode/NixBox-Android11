@@ -8,9 +8,9 @@ ok user "$(id -un):$(id -u)" nixbox:1000
 ok kernel "$(uname -r)" 7.4.0-nixbox
 ok sudo "$(sudo -n id -u 2>&1)" 0
 ok sudo-write "$(sudo -n sh -c 'echo x > /etc/nbtest && cat /etc/nbtest && rm /etc/nbtest' 2>&1)" x
-ok storage-link "$(readlink ~/storage)" /android/storage
+ok storage-link "$(readlink ~/Android)" /android/storage
 has storage-list "$(ls /android/storage/ 2>&1 | tr '\n' ' ')" 'Download|DCIM'
-f=~/storage/Download/.nixbox-test; ok storage-write "$(echo hi > $f && cat $f; rm -f $f)" hi
+f=~/Android/Download/.nixbox-test; ok storage-write "$(echo hi > $f && cat $f; rm -f $f)" hi
 cd /tmp; echo data > hl1; ln -f hl1 hl2; ok hardlink "$(cat hl2)" data; rm -f hl1 hl2
 ok dotdot "$(cat /etc/../../../../etc/hostname)" nixbox
 has ps "$(ps -e -o comm= | sort -u | tr '\n' ' ')" 'Xorg.*'

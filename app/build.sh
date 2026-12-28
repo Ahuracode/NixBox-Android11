@@ -14,7 +14,7 @@ CP=$!
 "$W/sdk/aapt2d/aapt2" link -o "$B/base.apk" -I "$J" --manifest AndroidManifest.xml --java "$B/gen" --debug-mode "$B/res.zip"
 javac --release 17 -nowarn -Xlint:-options -classpath "$W/sdk/android-17.jar" -d "$B/classes" $(find src "$B/gen" -name '*.java')
 java -cp "$W/sdk/r8.jar" com.android.tools.r8.D8 --release --min-api 33 --lib "$J" --output "$B/dex" $(find "$B/classes" -name '*.class')
-wait $CP; cp "$W/out/libnixbox.so" "$W/out/libunpack.so" "$L/"
+wait $CP; cp "$W/out/libnixbox.so" "$W/out/libunpack.so" "$W/out/libvirgl.so" "$L/"
 cp "$B/base.apk" "$B/un.apk"; (cd "$B/dex" && zip -qX ../un.apk classes.dex); (cd "$B" && zip -qXr un.apk lib)
 if [ -n "${ROOTFS:-}" ]; then mkdir -p "$B/assets"; ln "$W/out/rootfs.tar.zst" "$B/assets/" 2>/dev/null || cp "$W/out/rootfs.tar.zst" "$B/assets/"; (cd "$B" && zip -qX0 un.apk assets/rootfs.tar.zst); fi
 python3 -I align.py "$B/un.apk" "$B/al.apk"

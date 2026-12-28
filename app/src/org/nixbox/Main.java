@@ -3,7 +3,6 @@ import android.app.Activity;
 import android.content.*;
 import android.net.Uri;
 import android.os.*;
-import android.provider.Settings;
 import android.text.InputType;
 import android.view.*;
 import android.view.inputmethod.*;
@@ -22,18 +21,19 @@ public class Main extends Activity implements SurfaceHolder.Callback {
         if (!want.isEmpty()) requestPermissions(want.toArray(new String[0]), 1); else begin();
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::toggleKeyboard);
     }
+    /** "Settings" in the notification: the start page, in front of the desktop. */
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); if (i.getBooleanExtra("settings", false)) startActivity(new Intent(this, Start.class).putExtra("stay", true)); }
     @Override public void onRequestPermissionsResult(int c, String[] p, int[] r) { begin(); }
     private void begin() {
-        startForegroundService(new Intent(this, Box.class));
-        if (!Environment.isExternalStorageManager() && !getPreferences(0).getBoolean("asked", false)) { getPreferences(0).edit().putBoolean("asked", true).apply(); try { startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))); } catch (ActivityNotFoundException e) { } }
+        startForegroundService(new Intent(this, Box.class).putExtra("update", getIntent().getBooleanExtra("update", false)));
+        if (!Environment.isExternalStorageManager() && !getPreferences(0).getBoolean("asked", false)) { getPreferences(0).edit().putBoolean("asked", true).apply(); try { startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))); } catch (ActivityNotFoundException e) { } }
     }
     private void hideBars() { WindowInsetsController c = getWindow().getInsetsController(); if (c != null) { c.hide(WindowInsets.Type.systemBars()); c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); } }
     @Override public void onWindowFocusChanged(boolean f) { if (f) { hideBars(); Clip.give(this); view.postDelayed(() -> Clip.give(this), 400); } }
     private void toggleKeyboard() { InputMethodManager m = getSystemService(InputMethodManager.class); WindowInsets i = view.getRootWindowInsets(); if (i != null && i.isVisible(WindowInsets.Type.ime())) m.hideSoftInputFromWindow(view.getWindowToken(), 0); else { view.requestFocus(); m.showSoftInput(view, 0); } }
     @Override public void surfaceCreated(SurfaceHolder h) { }
-    @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) { Native.surface(h.getSurface(), w, ht, (int) (fastest() * 1000)); }
-    private float fastest() { Display d = getDisplay(); float r = d.getRefreshRate(); for (Display.Mode m : d.getSupportedModes()) if (m.getPhysicalWidth() == d.getMode().getPhysicalWidth()) r = Math.max(r, m.getRefreshRate()); return r; }
-    @Override public void surfaceDestroyed(SurfaceHolder h) { Native.surface(null, 0, 0, 0); }
+    @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) { Native.surface(h.getSurface(), w, ht, (int) (Settings.rate(this, getDisplay()) * 1000), Settings.divide(this)); }
+    @Override public void surfaceDestroyed(SurfaceHolder h) { Native.surface(null, 0, 0, 0, 1); }
 
     private boolean key(int code, KeyEvent e, boolean down) {
         int s = e.getScanCode() > 0 && e.getDevice() != null && !e.getDevice().isVirtual() ? e.getScanCode() : Keys.linux(code); if (s <= 0) return false;

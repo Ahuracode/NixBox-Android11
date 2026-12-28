@@ -27,16 +27,20 @@ public class Box extends Service {
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("run", "Linux is running", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, Main.class), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent set = PendingIntent.getActivity(this, 3, new Intent(this, Main.class).putExtra("settings", true), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent end = PendingIntent.getService(this, 1, new Intent(this, Box.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
-        Notification n = new Notification.Builder(this, "run").setSmallIcon(R.drawable.icon).setContentTitle("NixBox").setContentText("Linux is running").setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null, "Shut down", end).build()).build();
+        Notification n = new Notification.Builder(this, "run").setSmallIcon(R.drawable.icon).setContentTitle("NixBox").setContentText("Linux is running").setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null, "Settings", set).build()).addAction(new Notification.Action.Builder(null, "Shut down", end).build()).build();
         int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
         if (checkSelfPermission("android.permission.RECORD_AUDIO") == PackageManager.PERMISSION_GRANTED) type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
         if (checkSelfPermission("android.permission.CAMERA") == PackageManager.PERMISSION_GRANTED) type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
         try { startForeground(1, n, type); } catch (RuntimeException e) { startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE); }
-        if (thread == null) { thread = new Thread(this::run, "linux"); thread.start(); }
+        if (thread == null) { update = i != null && i.getBooleanExtra("update", false); thread = new Thread(this::run, "linux"); thread.start(); }
         return START_NOT_STICKY;
     }
-    private static Thread thread;
+    private static Thread thread; private boolean update;
+    /** Whether Linux is installed. */
+    static boolean ready(Context c) { return new File(root(c), ".complete").exists() || new File(root(c) + ".old/.complete").exists(); }
+    static String version(Context c) { String v = Phone.read(root(c) + "/usr/lib/nixbox/version"); return v.isEmpty() ? "before 0.2" : v; }
     private void stop() { Process p = linux; linux = null; if (p != null) p.destroy(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); new Handler(Looper.getMainLooper()).postDelayed(() -> { killAll(); android.os.Process.killProcess(android.os.Process.myPid()); }, 300); }
     /** Everything Linux started runs as this app; end all of it but ourselves. */
     private static void killAll() { File[] all = new File("/proc").listFiles(); if (all == null) return; int me = android.os.Process.myPid(); for (File f : all) try { int pid = Integer.parseInt(f.getName()); if (pid != me && Os.stat(f.getPath()).st_uid == android.os.Process.myUid()) Os.kill(pid, 9); } catch (Exception e) { } }
@@ -44,17 +48,17 @@ public class Box extends Service {
     private void run() {
         try {
             String r = root(this); killAll();
-            if (!new File(r, ".complete").exists()) unpack(r);
+            settle(r); if (update && new File(r, ".complete").exists()) replace(r); else if (!new File(r, ".complete").exists()) unpack(r);
             dns(r); say("Starting Linux");
             for (String d : new String[] { "run/nixbox", "var/log/nixbox" }) new File(r, d).mkdirs();
             for (String f : new String[] { "speaker", "mic-wanted" }) { File p = new File(r + "/run/nixbox/" + f); if (!p.exists()) Os.mkfifo(p.getPath(), 0600); }
             for (String f : new String[] { "video0", "video1" }) new File(r + "/dev/" + f).createNewFile();
-            chip(r);
+            chip(r); Phone.batteryFiles(this, r); String gpu = Phone.gpu(this); if (gpu.equals("virgl")) virgl(r);
             if (!Native.listen(r + "/run/nixbox/display")) throw new IOException("cannot listen for the desktop");
             Clip.start(getApplicationContext(), r);
-            new Thread(() -> speaker(r), "speaker").start(); new Thread(() -> mic(r), "mic").start(); new Thread(new Cameras(this, r), "cameras").start();
+            new Thread(() -> speaker(r), "speaker").start(); new Thread(() -> mic(r), "mic").start(); new Thread(() -> { for (;;) { SystemClock.sleep(10000); Phone.batteryFiles(this, r); } }, "battery").start(); new Thread(new Cameras(this, r), "cameras").start();
             ProcessBuilder b = new ProcessBuilder(lib("nixbox"), r, "0", "/", "/usr/lib/nixbox/init"); b.redirectErrorStream(true); b.environment().clear();
-            b.environment().put("NIXBOX_DPI", "" + getResources().getDisplayMetrics().densityDpi); if (new File(r, "debug").exists()) b.environment().put("NIXBOX_DEBUG", "1");
+            b.environment().put("NIXBOX_DPI", "" + Settings.dpi(this)); b.environment().put("NIXBOX_GPU", gpu); if (new File(r, "debug").exists()) b.environment().put("NIXBOX_DEBUG", "1");
             Process p = b.start(); linux = p; say("");
             try (BufferedReader in = new BufferedReader(new InputStreamReader(p.getInputStream()))) { for (String l; (l = in.readLine()) != null;) Log.i(TAG, l); }
             int code = p.waitFor(); if (linux == p) say("Linux ended with code " + code);
@@ -63,19 +67,44 @@ public class Box extends Service {
     }
     /** The names of the chip and of the phone, where Linux programs look for them; Android hides the real files. */
     private static void chip(String r) throws IOException {
-        String maker = android.os.Build.SOC_MANUFACTURER; if (maker.equals("QTI")) maker = "Qualcomm";
-        String[][] all = { { "sys/devices/soc0/family", maker }, { "sys/devices/soc0/machine", android.os.Build.SOC_MODEL }, { "proc/device-tree/model", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL } };
+        String[][] all = { { "sys/devices/soc0/family", Phone.maker() }, { "sys/devices/soc0/machine", android.os.Build.SOC_MODEL }, { "proc/device-tree/model", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL } };
         for (String[] f : all) if (!f[1].equals(android.os.Build.UNKNOWN)) { File p = new File(r + "/usr/lib/nixbox/" + f[0]); p.getParentFile().mkdirs(); Files.write(p.toPath(), (f[1] + "\n").getBytes()); }
     }
-    private void unpack(String r) throws Exception {
+    private void unpack(String r) throws Exception { unpack(r, false); }
+    private void unpack(String r, boolean keep) throws Exception {
         say("Unpacking Linux"); File f = new File(getFilesDir(), "rootfs.tar.zst"); if (!f.canRead()) f = new File(getExternalFilesDir(null), "rootfs.tar.zst"); long total; InputStream in;
         if (f.canRead()) { in = new FileInputStream(f); total = f.length(); }
-        else { android.content.res.AssetFileDescriptor a = getAssets().openFd("rootfs.tar.zst"); total = a.getLength(); in = a.createInputStream(); }
+        else { InputStream a; long n0; try { android.content.res.AssetFileDescriptor d = getAssets().openFd("rootfs.tar.zst"); n0 = d.getLength(); a = d.createInputStream(); } catch (FileNotFoundException e) { f = download(); n0 = f.length(); a = new FileInputStream(f); } total = n0; in = a; }
         new File(r).mkdirs(); Process p = new ProcessBuilder(lib("unpack"), "-", r).redirectErrorStream(true).start(); byte[] buf = new byte[1 << 20]; long done = 0; int n, last = -1;
         try (OutputStream out = p.getOutputStream()) { while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); done += n; int c = (int) (done * 100 / total); if (c != last) say("Unpacking Linux: " + (last = c) + "%"); } } catch (IOException e) { Log.e(TAG, "unpack", e); }
         in.close(); String err = new String(p.getInputStream().readAllBytes()); if (p.waitFor() != 0) throw new IOException(err.isEmpty() ? "unpacking failed" : err);
-        new File(r, ".complete").createNewFile();
+        new File(getFilesDir(), "rootfs.tar.zst").delete(); if (!keep) new File(r, ".complete").createNewFile();
     }
+    /** The latest Linux from GitHub, into the app's own files. */
+    private File download() throws IOException {
+        say("Looking for Linux on GitHub"); Release l = Release.latest(this, "rootfs"); long free = getFilesDir().getUsableSpace(); if (free < l.size * 5 + 900_000_000L) throw new IOException("Linux needs " + (l.size * 5 / 1000_000 + 900) + " MB of free storage, and " + free / 1000_000 + " MB are free");
+        File f = new File(getFilesDir(), "rootfs.tar.zst"); l.get(f, p -> say("Downloading Linux: " + p + "% of " + Math.round(l.size / 1e6) + " MB")); return f;
+    }
+    private static void delete(String path) throws IOException { try { new ProcessBuilder("/system/bin/rm", "-rf", path).start().waitFor(); } catch (InterruptedException e) { throw new InterruptedIOException(); } if (new File(path).exists()) throw new IOException("cannot delete " + path); }
+    /** After a replacement that was cut off. The home folder moves last: while it is in the old system, that one is whole. */
+    private static void settle(String r) throws IOException {
+        File old = new File(r + ".old"); if (!old.exists()) return;
+        if (new File(old, "home/nixbox").exists()) { delete(r); if (!old.renameTo(new File(r))) throw new IOException("cannot restore Linux"); }
+        else { new File(r, ".complete").createNewFile(); delete(old.getPath()); }
+    }
+    private void replace(String r) throws Exception {
+        File f = download(), old = new File(r + ".old"); if (!new File(r).renameTo(old)) throw new IOException("cannot put the old system aside");
+        try {
+            unpack(r, true); say("Keeping your files"); for (String s : new String[] { "etc/passwd", "etc/shadow", "etc/group", "etc/gshadow", "etc/hostname", "etc/machine-id", "etc/localtime" }) copy(old, r, s);
+            String[] keys = new File(old, "etc/ssh").list((d, n) -> n.startsWith("ssh_host_")); if (keys != null) for (String s : keys) copy(old, r, "etc/ssh/" + s);
+            delete(r + "/home"); if (!new File(old, "home").renameTo(new File(r, "home"))) throw new IOException("cannot move the home folder");
+        } catch (Exception e) { settle(r); throw e; }
+        settle(r);
+    }
+    private static void copy(File from, String to, String name) throws IOException { Path a = new File(from, name).toPath(), b = Paths.get(to, name); if (Files.exists(a, LinkOption.NOFOLLOW_LINKS)) Files.copy(a, b, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS); }
+    /** Android's OpenGL for Linux, on phones whose GPU Linux cannot drive itself. */
+    private void virgl(String r) { new Thread(() -> { try { for (int i = 0; i < 5; i++) { File s = new File(r + "/run/nixbox/gpu"); s.delete(); Process p = new ProcessBuilder(lib("virgl"), s.getPath()).redirectErrorStream(true).start();
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(p.getInputStream()))) { for (String l; (l = in.readLine()) != null;) Log.i(TAG, "gpu: " + l); } Log.w(TAG, "the GPU program ended with " + p.waitFor()); SystemClock.sleep(1000); } } catch (IOException | InterruptedException e) { Log.w(TAG, "gpu", e); } }, "gpu").start(); }
     private void dns(String r) {
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
         cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() { @Override public void onLinkPropertiesChanged(Network n, LinkProperties p) {
