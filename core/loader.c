@@ -96,7 +96,7 @@ __attribute__((noreturn)) void start(u64 *sp) {
         for (int i = 1; i < 32; i++) { u64 k[4] = { 0 }; if (i != 9 && i != 19) SC(__NR_rt_sigaction, i, k, 0, 8); }
         if (argc < 5) die("usage: nixbox ROOT UID DIR PROGRAM [ARG...]", argc);
         S.rootlen = put(S.root, argv[1]) - S.root;
-        const char *u = argv[2]; u32 id = getnum(&u); for (int i = 0; i < IDS; i++) S.id[i] = id; S.id[CG] = 0;
+        const char *u = argv[2]; u32 id = getnum(&u); for (int i = 0; i < IDS; i++) S.id[i] = id;
         for (char **x = envp; *x; x++) if (after(*x, "NIXBOX_DEBUG=")) S.debug = 1;
         find_real_root();
         char b[PATHLEN]; int d = AT_FDCWD; long r = SC(__NR_chdir, host_path(b, &d, argv[3])); if (r) die("cannot enter directory", r);

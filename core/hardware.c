@@ -57,21 +57,11 @@ static int text(const char *f, char *b) {
     }
     return e - b;
 }
-// How busy Linux programs kept the GPU since the last look: Mesa counts the time of their work in /dev/shm/nixbox-gpu (busy, its own; then ours)
-static int gpu_busy(char *b) {
-    struct { u64 busy, last, seen, when, percent; } g; char p[PATHLEN]; put(put(p, S.root), "/dev/shm/nixbox-gpu");
-    long fd = SC(__NR_openat, AT_FDCWD, p, O_RDWR | O_CLOEXEC); if (fd < 0) return 0;
-    if (SC(__NR_pread64, fd, &g, sizeof g, 0) == sizeof g) {
-        u64 t = now(1), d = t - g.when;
-        if (d > 200000) { u64 v = g.busy > g.seen ? (g.busy - g.seen) / 10 / d : 0; g.percent = v > 100 ? 100 : v; g.seen = g.busy; g.when = t; SC(__NR_pwrite64, fd, &g.seen, 24, 16); }
-    } else g.percent = 0;
-    SC(__NR_close, fd); return put(putnum(b, g.percent), " %\n") - b;
-}
 // A file with the current state for one of these names, or -EACCES
 long hardware_open(const char *h, long flags) {
-    const char *f = after(h, "/proc/"); int gpu = streq(h, "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"); if (!f && !gpu || (flags & O_ACCMODE) != O_RDONLY) return -EACCES;
-    char b[4096], name[32]; int n = gpu ? gpu_busy(b) : text(f, b); if (!n) return -EACCES;
-    put(put(name, gpu ? "sys-" : "proc-"), gpu ? "gpu" : f); long fd = SC(__NR_memfd_create, name, flags & O_CLOEXEC ? 1 : 0); if (fd < 0) return -EACCES;
+    const char *f = after(h, "/proc/"); if (!f || (flags & O_ACCMODE) != O_RDONLY) return -EACCES;
+    char b[4096], name[32]; int n = text(f, b); if (!n || strlen(f) > 20) return -EACCES;
+    put(put(name, "proc-"), f); long fd = SC(__NR_memfd_create, name, flags & O_CLOEXEC ? 1 : 0); if (fd < 0) return -EACCES;
     SC(__NR_pwrite64, fd, b, n, 0); return fd;
 }
 // Programs such as top keep the file open and go back to its start for news
@@ -81,4 +71,11 @@ void hardware_rewound(int fd) {
     const char *f = after(c, "/memfd:proc-"); if (!f) return;
     for (char *p = c; *p; p++) if (*p == ' ') { *p = 0; break; }     // " (deleted)"
     if ((n = text(f, b))) { SC(__NR_pwrite64, fd, b, n, 0); SC(__NR_ftruncate, fd, n); }
+}
+
+// The service manager's init (/usr/lib/nixbox/init) writes its pid here; programs see it as process 1, their parent when they were orphaned.
+int init_pid(void) {
+    static int pid; if (pid) return pid; char p[200], t[16]; put(put(p, S.root), "/run/nixbox/init.pid");
+    long fd = SC(__NR_openat, AT_FDCWD, p, O_RDONLY | O_CLOEXEC); if (fd < 0) return 0; long n = SC(__NR_read, fd, t, 15); SC(__NR_close, fd); if (n <= 0) return 0;
+    t[n] = 0; const char *s = t; return pid = getnum(&s);
 }

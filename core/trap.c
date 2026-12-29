@@ -11,7 +11,6 @@
 #include <linux/capability.h>
 #include <asm/ucontext.h>
 #define SIGMASK_SYS (1ul << (SIGSYS - 1))
-#define NIX_RELEASE "7.4.0-nixbox"
 #define SO_PEERCRED_ 17
 #define SOL_SOCKET_ 1
 struct ksigaction { u64 handler, flags, restorer, mask; };
@@ -35,7 +34,6 @@ int strip_root(char *p, int len) {
         int rest = len - 19; memmove(p + 16, p + 19, rest + 1); memcpy(p, "/android/storage", 16); return 16 + rest; }
     else return len;
     const char *u = inside(p + n, USER_PKG); if (u && *u) n = u - p;
-    if (!u && (u = inside(p + n, CGROUPS))) { int k = len - (u - p); memmove(p + 14, u, k + 1); memcpy(p, "/sys/fs/cgroup", 14); return 14 + k; }
     len -= n; if (!len) { p[0] = '/'; p[1] = 0; return 1; }
     memmove(p, p + n, len + 1); return len;
 }
@@ -65,12 +63,12 @@ static char *normal(char *d, char *from, const char *p) {  // appends p to the t
     }
     *d = 0; return d;
 }
-static const char *const host_dev[] = { "null", "zero", "full", "random", "urandom", "tty", "ptmx", "pts", "kgsl-3d0", "dma_heap", "ashmem", 0 };
+// devices of the phone that Linux programs use directly (no GPU devices: NixBox CLI never opens one)
+static const char *const host_dev[] = { "null", "zero", "full", "random", "urandom", "tty", "ptmx", "pts", 0 };
 const char *host_path(char *out, int *dirfd, const char *path) {
     const char *r; if (!path || !*path) return path;
     if (strlen(path) >= PATHLEN - 200) return 0;
     if (path[0] != '/') {
-        if (path[0] == 'c' && (r = inside(path, "cgroup")) && fd_path(*dirfd, out, PATHLEN) == 7 && streq(out, "/sys/fs")) { char *e = put(put(out, S.root), CGROUPS); normal(e, e, r); return out; }
         if (path[0] != '.' || path[1] != '.') { if (!climbs(path, 0)) return path; }
         char *b = out; int n = fd_path(*dirfd, b, PATHLEN - 8); if (n < 0) return path;
         const char *in = inside(b, S.real); if (!in) in = inside(b, S.root); if (!in) return path;
@@ -90,7 +88,6 @@ const char *host_path(char *out, int *dirfd, const char *path) {
         if ((q = inside(r, "/1")) && !climbs(r, 0) && init_pid()) { put(putnum(put(out, "/proc/"), init_pid()), q); return out; }
         return climbs(r, 0) ? (normal(put(out, S.root), out + S.rootlen, path), out) : path;
     }
-    if ((r = inside(path, "/sys/fs/cgroup"))) { char *e = put(put(out, S.root), CGROUPS); normal(e, e, r); return out; }
     if (inside(path, "/sys") && !climbs(path, 0)) return path;
     if ((r = after(path, "/dev/"))) {
         for (int i = 0; host_dev[i]; i++) if (inside(r, host_dev[i])) return path;
@@ -206,7 +203,7 @@ long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags, u
     if (first) state[7 + 10 * IDS + 0] = state[7 + 10 * IDS];
     if (first) { char *f = state + 7 + 10 * IDS; while (*f != ':') f++; f[1] = '0'; }
     int k = 0; ev[k++] = state; for (int i = 0; i < envc; i++) if (!after(envp[i], "NIXBOX=")) ev[k++] = envp[i];
-    if (after(guest, "/usr/lib/systemd/systemd")) ev[k++] = "LD_PRELOAD=/usr/lib/nixbox/libmanager.so"; ev[k] = 0;
+    ev[k] = 0;
     if (S.debug) logline("exec", guest, 0);
     // A child of vfork shares our memory and cannot give its stack back once it is another program: the kernel clears this word then
     u32 *slot = my_slot(); long old = 0; if (slot) { if (SC(__NR_prctl, 40 /* PR_GET_TID_ADDRESS */, &old)) old = 0; SC(__NR_set_tid_address, slot); }
@@ -274,13 +271,21 @@ static u32 peer_uid(int pid) {   // what a process believes to be
 struct later { long nr, a[6]; int open, close; u64 mask, set[2]; struct msghdr_ m; struct sockaddr_un u; char c[512]; };
 #define LATER 880
 _Static_assert(sizeof(struct later) <= LATER && LATER % 16 == 0, "LATER");
-// mmap with an address past 512 GB, where most phones have no user space; the filter sends only these here. V8 (Chromium, Electron, Node) reserves its
+// mmap with an address past 512 GB, where most phones have no user space; the filter sends only these here. V8 (Node, also in a CLI) reserves its
 // sandbox and asks for shared memory that way, and refuses shared memory that lies below the sandbox. The kernel ignores such an address and puts both
-// where it likes: without this, WebGPU ends in one of three starts of the browser, with no call that fails.
+// where it likes.
+// Kernels before 4.17 (the Galaxy A31 runs 4.14) do not know MAP_FIXED_NOREPLACE: they ignore the flag and take the address as a hint only, so a
+// mapping can land elsewhere without an error. Every placement is therefore checked, and one that is not where it was asked for is undone.
+static long at_exactly(u64 at, u64 size, const long *a) {
+    long x = SC(__NR_mmap, at, size, a[2], a[3] | MAP_FIXED_NOREPLACE, a[4], a[5]);
+    if (x < 0 && x > -4096) return x;
+    if ((u64)x != at) { SC(__NR_munmap, x, size); return -EEXIST; }      // an old kernel took it as a hint and put it elsewhere
+    return x;
+}
 static long far_mmap(long *a) {
     const u64 G = 1ul << 30, top = 512 * G, size = a[1]; long r = SC(__NR_mmap, a[0], size, a[2], a[3], a[4], a[5]);
 #define BAD(x) ((x) < 0 && (x) > -4096)
-#define AT(at) SC(__NR_mmap, at, size, a[2], a[3] | MAP_FIXED_NOREPLACE, a[4], a[5])
+#define AT(at) at_exactly(at, size, a)
     if (BAD(r) || r == a[0] || (a[3] & (MAP_FIXED | MAP_FIXED_NOREPLACE))) return r;
     if (size >= 64 * G && (int)a[4] < 0 && a[2] == PROT_NONE) {     // a sandbox: as low as it fits, to have space above it
         if ((u64)r > 128 * G) for (u64 at = 4 * G; at + size <= 384 * G; at += 4 * G) { long x = AT(at); if (!BAD(x)) { SC(__NR_munmap, r, size); return x; } }
@@ -294,6 +299,12 @@ static long far_mmap(long *a) {
     return r;
 #undef AT
 #undef BAD
+}
+// The first line of a small file of the guest, without its line end; 0 when there is none
+static int etc_line(const char *guest, char *out, int size) {
+    char p[300]; put(put(p, S.root), guest); long fd = SC(__NR_openat, AT_FDCWD, p, O_RDONLY | O_CLOEXEC); if (fd < 0) return 0;
+    long n = SC(__NR_read, fd, out, size - 1); SC(__NR_close, fd); if (n <= 0) return 0;
+    int k = 0; while (k < n && out[k] != '\n' && out[k] != '\r' && out[k] != ' ') k++; out[k] = 0; return k;
 }
 static long later(struct later *l, int open, int nr, long a, long b, long c, long d, long e, long f) { l->nr = nr; l->open = open; l->a[0] = a; l->a[1] = b; l->a[2] = c; l->a[3] = d; l->a[4] = e; l->a[5] = f; return 0; }
 // Android forbids opening a memory file again through /proc/self/fd, which programs do to hand out a read-only one: this gives the same
@@ -312,8 +323,6 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         long fl = a[2], mode = a[3];
         if (nr == __NR_openat2) { const struct open_how *w = (void *)a[2]; fl = w->flags; mode = w->mode; }
         if (!(h = host_path(b, &d, (char *)a[1]))) return -ENAMETOOLONG;
-        if ((r = camera_name(h)) >= 0) return camera_open(r, fl);
-        if ((r = cgroup_open(d, h, fl)) != -EOPNOTSUPP) return r;
         r = SC(__NR_openat, d, h, fl, mode);
         if (r == -ENOENT && !(fl & O_CREAT) && !after(h, "/sys/")) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_openat, AT_FDCWD, c, fl, mode); return r; }
         if (r == -EACCES || r == -ENOENT && after(h, "/sys/")) {
@@ -335,7 +344,6 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
             r = SC(__NR_newfstatat, d, h, st, a[3]);
             if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_newfstatat, AT_FDCWD, c, st, a[3]); }
             if (r == -EACCES && after(h, "/proc/") || r < 0 && after(h, "/sys/")) { char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); r = SC(__NR_newfstatat, AT_FDCWD, c, st, a[3]); } }
-        if (r == 0 && *h && camera_name(h) >= 0) { st->st_mode = S_IFCHR | 0666; st->st_rdev = 81 << 8 | 0x40 + camera_name(h); st->st_size = 0; }
         if (r == 0 && foreign(st->st_uid)) st->st_uid = st->st_gid = (st->st_mode & S_IFMT) == S_IFSOCK && !*h ? S.id[EUID] : owner_at(d, h);
         return r;
     }
@@ -344,8 +352,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         r = SC(__NR_statx, d, h, a[2], a[3], st);
         if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(__NR_statx, AT_FDCWD, c, a[2], a[3], st); }
         if (r == -EACCES && after(h, "/proc/") || r < 0 && after(h, "/sys/")) { char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); r = SC(__NR_statx, AT_FDCWD, c, a[2], a[3], st); }
-        if (r == 0 && camera_name(h) >= 0) { st->stx_mode = S_IFCHR | 0666; st->stx_rdev_major = 81; st->stx_rdev_minor = 0x40 + camera_name(h); st->stx_size = 0; }
-        static const char *const mounts[] = { "/proc", "/sys", "/dev", "/dev/shm", "/dev/pts", "/run", "/sys/fs/cgroup", 0 };     // as systemd wants them
+        static const char *const mounts[] = { "/proc", "/sys", "/dev", "/dev/shm", "/dev/pts", "/run", 0 };     // mount points, for findmnt and mountpoint
         if (r == 0) for (int i = 0; a[1] && mounts[i]; i++) if (streq((char *)a[1], mounts[i])) { st->stx_attributes |= 0x2000; st->stx_attributes_mask |= 0x2000; }
         if (r == 0 && foreign(st->stx_uid)) st->stx_uid = st->stx_gid = owner_at(d, h);
         return r;
@@ -379,12 +386,12 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         char t[PATHLEN]; r = SC(__NR_getcwd, t, PATHLEN); if (r < 0) return r; r = strip_root(t, r - 1) + 1; if (r > a[1]) return -ERANGE; memcpy((void *)a[0], t, r); return r;
     }
 #define PATH_AT(i, dfd) (h = (d = (int)(dfd), host_path(b, &d, (char *)a[i])))
-    case __NR_mkdirat: if (!PATH_AT(1, a[0])) return -ENAMETOOLONG; r = SC(nr, d, h, a[2]); if (!r) cgroup_made(d, h); return r;
+    case __NR_mkdirat: if (!PATH_AT(1, a[0])) return -ENAMETOOLONG; return SC(nr, d, h, a[2]);
     case __NR_mknodat:
         if (!PATH_AT(1, a[0])) return -ENAMETOOLONG;
         if ((a[2] & S_IFMT) == S_IFCHR || (a[2] & S_IFMT) == S_IFBLK) return S.id[EUID] ? -EPERM : SC(nr, d, h, S_IFREG | a[2] & 0777, 0);
         return SC(nr, d, h, a[2], a[3]);
-    case __NR_unlinkat: if (!PATH_AT(1, a[0])) return -ENAMETOOLONG; if ((a[2] & AT_REMOVEDIR) && (r = cgroup_remove(d, h)) != -EOPNOTSUPP) return r; return SC(nr, d, h, a[2]);
+    case __NR_unlinkat: if (!PATH_AT(1, a[0])) return -ENAMETOOLONG; return SC(nr, d, h, a[2]);
     case __NR_symlinkat: {
         char t[PATHLEN]; const char *g = (char *)a[0]; d = (int)a[1]; if (!(h = host_path(b, &d, (char *)a[2]))) return -ENAMETOOLONG;
         if (g[0] == '/' && !inside(g, S.root) && !inside(g, S.real) && strlen(g) + S.rootlen < PATHLEN) { put(put(t, S.root), g); g = t; }
@@ -411,12 +418,11 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
     case __NR_listxattr: case __NR_llistxattr: case __NR_removexattr: case __NR_lremovexattr:
         d = AT_FDCWD; if (!(h = host_path(b, &d, (char *)a[0]))) return -ENAMETOOLONG;
         if (nr == __NR_chdir && after(h, "/sys/") && SC(__NR_faccessat, d, h, 4 /* read */)) { char c[PATHLEN]; put(put(put(c, S.root), "/usr/lib/nixbox"), h); if (!SC(nr, c)) return 0; }      // hidden by Android: enter what stands in for it
-        r = SC(nr, h, a[1], a[2], a[3], a[4]); if (nr == __NR_statfs && !r) cgroup_statfs(0, h, (void *)a[1]);
+        r = SC(nr, h, a[1], a[2], a[3], a[4]);
         if (r == -ENOENT) { char c[PATHLEN]; if (behind(c, h)) r = SC(nr, c, a[1], a[2], a[3], a[4]); }
         return r;
-    case __NR_fsopen: return -EPERM;      // as for any user; systemd then does without
+    case __NR_fsopen: return -EPERM;      // as for any user
     case __NR_getppid: r = SC(nr); return r == init_pid() ? 1 : r;
-    case __NR_fstatfs: r = SC(nr, a[0], a[1]); if (!r) cgroup_statfs(a[0], 0, (void *)a[1]); return r;
     case __NR_chroot: return S.id[EUID] ? -EPERM : 0;      // sshd shuts itself in an empty directory
     case __NR_execve: return do_exec(AT_FDCWD, (char *)a[0], (char **)a[1], (char **)a[2], 0, uc->uc_sigmask.sig[0]);
     case __NR_execveat: return do_exec(a[0], (char *)a[1], (char **)a[2], (char **)a[3], a[4], uc->uc_sigmask.sig[0]);
@@ -453,7 +459,12 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
     case __NR_lseek: r = SC(nr, a[0], a[1], a[2]); if (r == 0) hardware_rewound(d); return r;
     case __NR_kill: return -EPERM;                          // of -1: everything, also the app
     case __NR_mmap: return far_mmap(a);
-    case __NR_uname: { struct new_utsname *u = (void *)a[0]; r = SC(nr, u); if (!r) { put(u->nodename, "nixbox"); put(u->release, NIX_RELEASE); put(u->version, "#1 SMP PREEMPT NixBox"); put(u->domainname, "(none)"); } return r; }
+    case __NR_uname: {      // the phone's real kernel version (programs must not expect features a 4.14 kernel lacks); the host name of /etc/hostname
+        struct new_utsname *u = (void *)a[0]; r = SC(nr, u); if (r) return r;
+        char n[65]; if (etc_line("/etc/hostname", n, sizeof n)) put(u->nodename, n); else put(u->nodename, "nixbox");
+        if (etc_line("/etc/nixbox/kernel-release", n, sizeof n)) put(u->release, n);      // an override, for a program that insists on a newer kernel
+        put(u->domainname, "(none)"); return r;
+    }
     case __NR_sethostname: case __NR_setdomainname: return S.id[EUID] ? -EPERM : 0;
     case __NR_mount: case __NR_umount2: case __NR_pivot_root: case __NR_unshare: case __NR_setns: return -EPERM;
     case __NR_getdents64: return list_dir(a[0], (char *)a[1], a[2]);
@@ -495,7 +506,6 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
     case __NR_connect: { int t, n = sock_addr(&l->u, (void *)a[1], a[2], &t); if (n < 0) return n; l->close = t; return later(l, 1, nr, a[0], n ? (long)&l->u : a[1], n ? n : a[2], 0, 0, 0); }
     case __NR_socket: return a[0] == 16 && a[2] == 9 ? -EPROTONOSUPPORT : SC(nr, a[0], a[1], a[2]);   // audit: say there is none, "forbidden" stops PAM
     case __NR_ioctl: {                                      // Android refuses the newer way to ask for terminal settings
-        if ((a[1] & 0xff00) == 0x5600) return camera_ioctl(a[0], a[1], (void *)a[2], uc->uc_sigmask.sig[0]);
         r = SC(nr, a[0], a[1], a[2]); if (r != -EACCES) return r; if (a[1] == 0x5401) return -ENOTTY;
         u32 *g = (void *)a[2], t[9]; static const int set[] = { 0x5402, 0x5403, 0x5404 };
         if ((u32)a[1] == 0x802c542a) { r = SC(nr, a[0], 0x5401, t); if (r) return r == -EACCES ? -ENOTTY : r; memcpy(g, t, 36); g[9] = g[10] = 38400; return 0; }
@@ -577,7 +587,7 @@ static const u16 always[] = {
     __NR_accept, __NR_clone3 /* it can take our signal handler away; glibc goes back to clone */,
     __NR_openat, __NR_openat2, __NR_newfstatat, __NR_fstat, __NR_statx, __NR_faccessat, __NR_faccessat2, __NR_readlinkat, __NR_getcwd, __NR_mkdirat, __NR_mknodat,
     __NR_unlinkat, __NR_symlinkat, __NR_linkat, __NR_renameat, __NR_renameat2, __NR_fchmodat, __NR_fchmodat2, __NR_fchownat, __NR_fchown, __NR_utimensat, __NR_inotify_add_watch,
-    __NR_truncate, __NR_statfs, __NR_fstatfs, __NR_getppid, __NR_chdir, __NR_setxattr, __NR_lsetxattr, __NR_getxattr, __NR_lgetxattr, __NR_listxattr, __NR_llistxattr, __NR_removexattr, __NR_lremovexattr,
+    __NR_truncate, __NR_statfs, __NR_getppid, __NR_chdir, __NR_setxattr, __NR_lsetxattr, __NR_getxattr, __NR_lgetxattr, __NR_listxattr, __NR_llistxattr, __NR_removexattr, __NR_lremovexattr,
     __NR_chroot, __NR_execve, __NR_execveat, __NR_getuid, __NR_geteuid, __NR_getgid, __NR_getegid, __NR_getresuid, __NR_getresgid, __NR_setuid, __NR_setreuid, __NR_setresuid,
     __NR_setgid, __NR_setregid, __NR_setresgid, __NR_setfsuid, __NR_setfsgid, __NR_getgroups, __NR_setgroups, __NR_capget, __NR_capset, __NR_seccomp, __NR_uname, __NR_sethostname, __NR_setdomainname,
     __NR_mount, __NR_umount2, __NR_pivot_root, __NR_unshare, __NR_setns, __NR_rt_sigprocmask, __NR_rt_sigaction, __NR_rt_sigsuspend, __NR_bind, __NR_connect, __NR_sendmsg, __NR_getsockname, __NR_getpeername,
@@ -599,8 +609,7 @@ void install_filter(void) {
     JP(BPF_JEQ, __NR_kill, 0, 2); LD(ARG(0)); JP(BPF_JEQ, -1, 0, 0); f[n - 1].jt = 2;
     JP(BPF_JEQ, __NR_socket, 0, 2); LD(ARG(2)); JP(BPF_JEQ, 9, 0, 0); f[n - 1].jt = 2;
     static const u32 ttys[] = { 0x5401, 0x802c542a, 0x402c542b, 0x402c542c, 0x402c542d }; int io = n, tc = 5;
-    JP(BPF_JEQ, __NR_ioctl, 0, tc + 3); LD(ARG(1)); for (int i = 0; i < tc; i++) JP(BPF_JEQ, ttys[i], 0, 0);
-    ST(BPF_ALU | BPF_AND | BPF_K, 0xff00); JP(BPF_JEQ, 0x5600 /* 'V': cameras */, 0, 0);
+    JP(BPF_JEQ, __NR_ioctl, 0, tc + 1); LD(ARG(1)); for (int i = 0; i < tc; i++) JP(BPF_JEQ, ttys[i], 0, 0);
     int seek = n; JP(BPF_JEQ, __NR_lseek, 0, 4); LD(ARG(2)); JP(BPF_JEQ, 0, 0, 0); LD(ARG(1)); JP(BPF_JEQ, 0, 0, 0);     // to the start
     int far = n; JP(BPF_JEQ, __NR_mmap, 0, 2); LD(ARG(0) + 4); JP(BPF_JGE, 1 << 7, 0, 0);      // an address past 512 GB
     JP(BPF_JEQ, __NR_prctl, 1, 0); ST(BPF_RET | BPF_K, SECCOMP_RET_ALLOW); LD(ARG(0));
@@ -624,7 +633,7 @@ void install_filter(void) {
     }
     for (int i = 0; i < 3; i++, at += 3) { f[at].jt = 0; f[at].jf = 2; f[at + 2].jt = check - (at + 2) - 1; f[at + 2].jf = allow - (at + 2) - 1; }
     for (int i = 0; i < tc; i++) { int k = io + 2 + i; f[k].jt = check - k - 1; }
-    { int k = io + 3 + tc; f[k].jt = check - k - 1; f[k].jf = allow - k - 1; } if (check - first > 255) die("filter too long", check);
+    { int k = io + 1 + tc; f[k].jf = allow - k - 1; } if (check - first > 255) die("filter too long", check);
     f[seek + 2].jf = allow - (seek + 2) - 1; f[seek + 4].jt = check - (seek + 4) - 1; f[seek + 4].jf = allow - (seek + 4) - 1;
     f[far + 2].jt = check - (far + 2) - 1; f[far + 2].jf = allow - (far + 2) - 1;
     struct sock_fprog prog = { n, f };

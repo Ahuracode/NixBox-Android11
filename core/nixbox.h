@@ -2,9 +2,7 @@
 #include "sys.h"
 #define PATHLEN 4096
 #define ID_USER 1000            // the user nixbox
-enum { RUID, EUID, SUID, RGID, EGID, SGID, CG /* the number of its control group */, IDS };
-#define CGROUPS "/run/nixbox/cgroup"             // where /sys/fs/cgroup is
-#define MANAGER "/usr/lib/systemd/systemd"
+enum { RUID, EUID, SUID, RGID, EGID, SGID, IDS };
 struct state {
     char root[128]; int rootlen;     // the root file system on the host, without a slash at the end
     char real[128]; int reallen;     // the same as the kernel names it (/data/user/0 and /data/data are one)
@@ -28,13 +26,6 @@ const char *behind(char *out, const char *host);
 int fd_path(int fd, char *out, int size);
 int strip_root(char *path, int len);   // host path to guest path, in place; the new length
 long sysv(int nr, const long *a);
-int init_pid(void);
-long cgroup_open(int d, const char *h, long flags);
-void cgroup_made(int d, const char *h);
-long cgroup_remove(int d, const char *h);
-void cgroup_statfs(int fd, const char *h, void *to);
+int init_pid(void);                     // the pid of /usr/lib/nixbox/init, shown to programs as 1; 0 when it does not run
 long hardware_open(const char *h, long flags);
 void hardware_rewound(int fd);
-int camera_name(const char *host);      // 0 or 1, or -1 when this is not a camera
-long camera_open(int cam, long flags);
-long camera_ioctl(int fd, u32 cmd, void *arg, u64 mask);
