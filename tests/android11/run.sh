@@ -1,11 +1,11 @@
 #!/bin/bash
 # Android 11 compatibility test suite for NixBox CLI, over adb. For a phone (the Galaxy A31) or an emulator.
-#   ADB="adb -s SERIAL" APK=NixBox-CLI-A31.apk [ROOTFS=rootfs-cli.tar.zst] [OUT=dir] tests/android11/run.sh
+#   ADB="adb -s SERIAL" APK=NixBox-CLI-A31-debug.apk [ROOTFS=rootfs-cli.tar.zst] [OUT=dir] tests/android11/run.sh
 #   ROOTFS   pushes the root file system instead of downloading it from GitHub (offline, or before a release exists)
 #   NET=0    skip internet tests; FULL=1 also install python and gcc and compile C (about 250 MB)
 #   EMULATOR=1  label the results "emulator"; on an x86_64 image the ARM64 runtime runs under a binary translator
 # Prints PASS/FAIL/SKIP per check and writes OUT/results.txt, OUT/logcat.txt, OUT/screen-*.png. Exit code: number of FAILs.
-# It uses run-as, which works because the APK is debuggable (as upstream NixBox's). run-as runs in the app's own SELinux domain and
+# It uses run-as, which works only with the debuggable APK (NixBox-CLI-A31-debug.apk, 0.3.0+; the normal APK is not debuggable). run-as runs in the app's own SELinux domain and
 # user, so the in-Linux checks run with the same rights as the app itself.
 set -uo pipefail
 ADB=${ADB:-adb}; APK=${APK:?set APK=path/to/NixBox-CLI-A31.apk}; O=${OUT:-android11-results}; PKG=org.nixbox.cli.a31; ACT=$PKG/org.nixbox.Main

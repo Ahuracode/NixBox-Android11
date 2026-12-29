@@ -97,4 +97,6 @@ final class Extras {
         }
         return out;
     }
+    /** Compares secrets in a time that does not depend on where they differ. */
+    static boolean constantEquals(String a, String b) { if (a == null || b == null || a.length() != b.length()) return false; int d = 0; for (int i = 0; i < a.length(); i++) d |= a.charAt(i) ^ b.charAt(i); return d == 0; }
 }

@@ -31,6 +31,17 @@ public class ExtrasTest {
         check(Extras.find(rows, 0, "", true).isEmpty() && Extras.find(rows, 0, "zzz", true).isEmpty(), "find: nothing");
         check(Extras.find(Arrays.asList("aaaa"), 0, "aa", true).size() == 3, "find: overlapping");
         check(Extras.find(Arrays.asList("سلام دنیا، سلام"), 0, "سلام", true).size() == 2, "find: Persian");
+        // the noise filter of the logs (lines from a real Galaxy A31 log, 2026-12-29)
+        String[] noise = { "12-29 22:24:45.905 I/SurfaceControl( 4492): assignNativeObject", "12-29 22:24:45.835 I/ViewRootImpl@cab4cc7[Main]( 4492): setView",
+            "12-29 22:24:45.319 E/.nixbox.cli.a3( 4492): failed to connect to jdwp control socket: Connection refused", "12-29 22:24:45.994 E/ion     ( 4492): ioctl c0044901 failed with code -1: Invalid argument",
+            "12-29 22:24:46.093 D/InputMethodManager( 4492): getNavigationBarColor() -15723496", "12-29 22:25:46.984 D/AbsListView( 4492):  in onLayout changed " };
+        String[] keep = { "12-29 22:24:47.004 I/nixbox  ( 4492): Linux is ready", "12-29 22:24:47.004 I/nixbox-bridge( 4492): listening on 127.0.0.1:46455",
+            "12-29 22:24:46.093 E/AndroidRuntime( 4492): FATAL EXCEPTION: main", "12-29 22:24:46.093 E/SurfaceControl( 4492): an error stays" };
+        for (String l : noise) check(Logs.NOISE.matcher(l).find(), "noise left out: " + l);
+        for (String l : keep) check(!Logs.NOISE.matcher(l).find(), "kept: " + l);
+        // names of scripts another app may ask for (widget, shortcuts, Tasker): never a path out of the folder
+        for (String n : new String[] { "hello", "tasks/backup", "my script.sh", "x.y" }) check(Scripts.valid(n), "valid script name " + n);
+        for (String n : new String[] { "", "../x", "a/b", "tasks/../x", "tasks/", ".hidden", "tasks/.x", "/etc/passwd", "..", "a\0b", "tasks/a/b" }) check(!Scripts.valid(n), "refused script name " + n);
         System.out.println("app (jvm): " + passes + " passed, " + fails + " failed"); System.exit(fails == 0 ? 0 : 1);
     }
 }

@@ -46,7 +46,7 @@ final class Bridge {
     private static void serve(Context c, String root, Socket s) {
         try (Socket so = s; BufferedReader in = new BufferedReader(new InputStreamReader(so.getInputStream(), StandardCharsets.US_ASCII), 1 << 16);
              Writer out = new OutputStreamWriter(so.getOutputStream(), StandardCharsets.UTF_8)) {
-            so.setSoTimeout(30000);
+            so.setSoTimeout(30000);     // reading the request; the answer may take minutes (a dialog, speech)
             String line = readLine(in, 8 << 20); if (line == null) return;
             String[] w = line.trim().split(" ");
             if (w.length < 2 || !constantEquals(w[0], secret)) { out.write("ERR not allowed\n"); return; }
@@ -108,6 +108,7 @@ final class Bridge {
         }
         case "ping": return "pong";
         }
+        String r = Api.call(c, root, cmd, a); if (r != null) return r;
         throw new IOException("unknown command " + cmd);
     }
     private static int parse(String s, int d) { try { return Integer.parseInt(s.trim()); } catch (NumberFormatException e) { return d; } }

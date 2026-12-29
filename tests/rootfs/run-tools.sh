@@ -22,7 +22,8 @@ class H(socketserver.StreamRequestHandler):
         elif w[1] == "paste": ok(clip[0])
         elif w[1] in ("open", "share", "notify"): ok("|".join([w[1]] + a))
         elif w[1] == "battery": ok("percent: 80\nstatus: charging\n")
-        else: self.wfile.write(b"ERR unknown command " + w[1].encode() + b"\n")
+        elif w[1] == "nosuch": self.wfile.write(b"ERR unknown command " + w[1].encode() + b"\n")
+        else: ok("|".join([w[1]] + a))     # every other call: what it was asked, so the tests see how termux-* passed its options
 socketserver.TCPServer.allow_reuse_address = True
 s = socketserver.ThreadingTCPServer(("127.0.0.1", 0), H); open(sys.argv[1], "w").write("%d %s\n" % (s.server_address[1], secret)); s.serve_forever()
 PY
@@ -38,6 +39,27 @@ cp "$NIXBOX_BRIDGE_FILE" "$T/good"; read -r port _ < "$T/good"; echo "$port wron
 out=$(clip-paste 2>&1); [ $? = 1 ] && [[ $out == *"not allowed"* ]] && ok "bridge: a wrong secret is refused" || bad "bridge secret" "$out"
 cp "$T/good" "$NIXBOX_BRIDGE_FILE"; NIXBOX_BRIDGE_FILE=$T/none clip-paste 2>/dev/null; [ $? = 3 ] && ok "bridge: without the app, exit 3 and a message" || bad "bridge missing" "exit $?"
 big=$(head -c 300000 /dev/urandom | base64 -w0); printf "%s" "$big" | clip-copy && [ "$(clip-paste)" = "$big" ] && ok "bridge: 400 KB through the clipboard" || bad "bridge big" "lost"
+
+# ---- termux-* (Termux:API names): options to bridge calls
+L="$T/termux-bin"; mkdir -p "$L"; cp "$H/rootfs/files/usr/lib/nixbox/termux-api" "$L/"; for f in "$B"/termux-*; do ln -s termux-api "$L/${f##*/}"; done
+api() { local want=$1; shift; local got; got=$("$@" 2>&1); [ "$got" = "$want" ] && ok "api: ${*:0:3}" || bad "api: $*" "got '$got', want '$want'"; }
+cd "$T"; P="$L"
+api "vibrate|300|1" "$P/termux-vibrate" -d 300 -f
+api "vibrate|1000|0" "$P/termux-vibrate"
+api "location|network|once" "$P/termux-location" -p network
+api "location|gps|last" "$P/termux-location" -r last
+api "tts|سلام دنیا|fa|1|1.2||NOTIFICATION" "$P/termux-tts-speak" -l fa -r 1.2 سلام دنیا
+got=$(echo "from stdin" | "$P/termux-toast" -s); [ "$got" = "toast|from stdin|1" ] && ok "api: termux-toast reads stdin" || bad "api toast stdin" "$got"
+api "dialog|confirm|Delete?|Really delete it?|" "$P/termux-dialog" confirm -t Delete? -i "Really delete it?"
+api "dialog|radio|Pick|-|a,b,c" "$P/termux-dialog" radio -t Pick -i - -v a,b,c
+api "notify|Build|done: 0 errors|7" "$P/termux-notification" --title=Build -c "done: 0 errors" -i 7
+api "volume|music|5" "$P/termux-volume" music 5
+api "sensor|accel,light|3|200" "$P/termux-sensor" -s accel,light -n 3 -d 200
+mkdir -p "$T/pics"; : > "$T/pics/a.jpg"; (cd "$T/pics" && api "media-scan|$T/pics/a.jpg" "$P/termux-media-scan" a.jpg)
+api "torch|on" "$P/termux-torch" on
+"$P/termux-torch" bright >/dev/null 2>&1; [ $? = 2 ] && ok "api: a wrong argument is exit 2" || bad "api usage" "exit $?"
+"$P/termux-battery-status" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["percent"]==80 and d["status"]=="charging"' && ok "api: termux-battery-status is JSON" || bad "api battery" "$("$P/termux-battery-status")"
+cd - >/dev/null
 
 # ---- pkg mirror against three local "mirrors": fast, slow, missing
 mkdir -p "$T/m/fast/aarch64/core" "$T/m/slow/aarch64/core"; echo db > "$T/m/fast/aarch64/core/core.db"; echo db > "$T/m/slow/aarch64/core/core.db"

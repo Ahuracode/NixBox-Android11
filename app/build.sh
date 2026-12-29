@@ -4,6 +4,8 @@
 #   ANDROID_JAR   android.jar to compile against (default: newest platform in $ANDROID_HOME/platforms)
 #   BUILD_TOOLS   folder with aapt2, d8, zipalign, apksigner (default: newest in $ANDROID_HOME/build-tools); AAPT2/ZIPALIGN override single tools
 #   KEYSTORE, KS_PASS, KS_ALIAS   signing key (default: a debug key made in $NIX_WORK/debug.keystore)
+#   DEBUG=1       a debuggable APK (NixBox-CLI-A31-debug.apk) for adb run-as and tests/android11/run.sh; the normal one is not
+#                 debuggable (a debuggable app retries a debugger connection every 2 s, which wakes the phone)
 #   ROOTFS=1      also put $NIX_WORK/out/rootfs-cli.tar.zst into the APK (an offline install)
 # Result: $NIX_WORK/out/NixBox-CLI-A31.apk (application id org.nixbox.cli.a31)
 set -euo pipefail
@@ -15,8 +17,8 @@ AAPT2=${AAPT2:-$BT/aapt2}; ZIPALIGN=${ZIPALIGN:-$BT/zipalign}
 for f in libnixbox.so libunpack.so libnbpty.so; do [ -e "$W/out/$f" ] || { echo "build.sh: $W/out/$f missing; run core/build.sh first" >&2; exit 1; }; done
 rm -rf "$B"; mkdir -p "$B"/{gen,classes,dex} "$L"
 "$AAPT2" compile --dir res -o "$B/res.zip"
-# --debug-mode: debuggable like upstream NixBox, so that adb run-as (tests/android11/run.sh, and you) can reach the Linux files
-"$AAPT2" link --debug-mode --rename-manifest-package $ID --extra-packages com.termux.view --min-sdk-version 30 -o "$B/base.apk" -I "$J" --manifest AndroidManifest.xml --java "$B/gen" "$B/res.zip"
+DBG=; [ -n "${DEBUG:-}" ] && { DBG=--debug-mode; N=$N-debug; }
+"$AAPT2" link $DBG --rename-manifest-package $ID --extra-packages com.termux.view --min-sdk-version 30 -o "$B/base.apk" -I "$J" --manifest AndroidManifest.xml --java "$B/gen" "$B/res.zip"
 # java.* is checked against the JDK here; tests/api30-check.py then checks every Android and java.* call against Android 11 (API 30)
 javac --release 11 -classpath "$J" -encoding UTF-8 -nowarn -Xlint:-options -d "$B/classes" $(find src "$B/gen" -name '*.java')
 "$BT/d8" --release --min-api 30 --lib "$J" --output "$B/dex" $(find "$B/classes" -name '*.class')

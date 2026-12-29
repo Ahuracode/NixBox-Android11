@@ -117,8 +117,13 @@ jobs:
         run: |
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           $BT/aapt2 dump badging work/out/NixBox-CLI-A31.apk | grep -E "^package|sdkVersion|targetSdk|native-code|uses-permission"
+      - name: debuggable APK too (for adb run-as and tests/android11/run.sh)
+        env: { KS_PASS: '${{ secrets.NB_KS_PASS }}', KS_ALIAS: '${{ secrets.NB_KS_ALIAS }}' }
+        run: |
+          [ -n "$KS_PASS" ] || unset KS_PASS; [ -n "$KS_ALIAS" ] || unset KS_ALIAS
+          DEBUG=1 ./app/build.sh
       - uses: actions/upload-artifact@v4
-        with: { name: apk, path: work/out/NixBox-CLI-A31.apk }
+        with: { name: apk, path: "work/out/NixBox-CLI-A31*.apk" }
 
   emulator:
     needs: [apk, rootfs]
@@ -139,7 +144,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: EMULATOR=1 APK=out/NixBox-CLI-A31.apk ROOTFS=out/rootfs-cli.tar.zst OUT=emu tests/android11/run.sh || true
+          script: EMULATOR=1 APK=out/NixBox-CLI-A31-debug.apk ROOTFS=out/rootfs-cli.tar.zst OUT=emu tests/android11/run.sh || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: test-emulator-api30, path: emu }
@@ -166,4 +171,4 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --prerelease --title "NixBox CLI $GITHUB_REF_NAME (Galaxy A31 edition)" --notes-file RELEASE_NOTES.md
-          gh release upload "$GITHUB_REF_NAME" out/NixBox-CLI-A31.apk out/rootfs-cli.tar.zst out/latest.json --clobber
+          gh release upload "$GITHUB_REF_NAME" out/NixBox-CLI-A31.apk out/NixBox-CLI-A31-debug.apk out/rootfs-cli.tar.zst out/latest.json --clobber

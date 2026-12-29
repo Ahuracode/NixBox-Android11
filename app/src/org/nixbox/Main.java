@@ -20,7 +20,9 @@ import com.termux.view.TerminalView;
 import com.termux.view.TerminalViewClient;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The only screen: a text terminal. It opens straight into a login shell of the Linux system; more sessions with +, the menu (⋮)
@@ -32,6 +34,9 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
     private boolean ctrl, alt; private TextView ctrlKey, altKey; private final Handler ui = new Handler(Looper.getMainLooper());
     /** Whether the screen is shown: Android lets an app read the clipboard and start activities only then (Bridge asks). */
     static volatile boolean visible;
+    /** The activity while it is on screen (Bridge shows dialogs and asks for permissions through it), else null. */
+    static volatile Main shown;
+    static final String ACTION_SCRIPT = "org.nixbox.cli.a31.SCRIPT_TAB";
     private LinearLayout keys; private List<int[]> found = new ArrayList<>(); private int foundAt = -1; private String findText = "";
     private static final int PICK_BACKUP = 11, PICK_RESTORE = 12, PICK_ROOTFS = 13;
 
@@ -47,11 +52,37 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
         // after Android ended the app: as many tabs as there were (their programs could not survive; with tmux they did not either)
         if (Box.sessions.isEmpty()) { int n = Math.max(1, Math.min(8, getPreferences(0).getInt("tabs", 1))); for (int i = 0; i < n; i++) add(); show(Math.min(getPreferences(0).getInt("current", 0), Box.sessions.size() - 1)); }
         else show(Math.min(getPreferences(0).getInt("current", 0), Box.sessions.size() - 1));
-        installed(getIntent());
+        installed(getIntent()); script(getIntent());
+        // Samsung ends apps it thinks are idle; on the Galaxy A31 that ends Linux. Ask once, at the first start.
+        if (!Extras.prefs(this).getBoolean("askedBattery", false) && !getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) {
+            Extras.prefs(this).edit().putBoolean("askedBattery", true).apply();
+            new AlertDialog.Builder(this).setTitle("Keep Linux running").setMessage("Samsung phones end apps they think are idle, and Linux with them (your programs, sshd, downloads). Let NixBox CLI run unrestricted? Android asks you next.\n\nThe menu has it too: Battery.")
+                .setPositiveButton("Allow", (d, w) -> unrestricted()).setNegativeButton("Not now", null).show();
+        }
     }
-    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); installed(i); }
-    @Override protected void onResume() { super.onResume(); visible = true; for (TerminalSession s : Box.sessions) s.updateTerminalSessionClient(this); term.onScreenUpdated(); }
-    @Override protected void onPause() { visible = false; getPreferences(0).edit().putInt("tabs", Box.sessions.size()).putInt("current", current).putFloat("font", fontPx).apply(); super.onPause(); }
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); installed(i); script(i); }
+    /** A shortcut or the widget asked for a script of ~/.shortcuts in a new tab (RunScript checked it; the token is checked again here). */
+    private void script(Intent i) {
+        if (i == null || !ACTION_SCRIPT.equals(i.getAction())) return; setIntent(new Intent());
+        String path = i.getStringExtra(RunScript.NAME), token = i.getStringExtra(RunScript.TOKEN);
+        if (path == null || token == null || !Extras.constantEquals(token, Scripts.token(this)) || !path.startsWith(Scripts.HOME + "/.shortcuts/") || !Scripts.valid(path.substring((Scripts.HOME + "/.shortcuts/").length()))) return;
+        TerminalSession s = new TerminalSession(Box.shell(this, Box.sessions.size() + 1, path), 5000, this); Box.sessions.add(s); show(Box.sessions.size() - 1);
+    }
+    @Override protected void onDestroy() { if (shown == this) shown = null; super.onDestroy(); }
+    // ---- Android permissions that Linux commands need (termux-location, wifi scan): asked while NixBox is on screen ----
+    private final Map<Integer, java.util.concurrent.CountDownLatch> asked = new HashMap<>(); private int askNo = 100;
+    /** Asks the user for permissions and waits for the answer; false when NixBox is not on screen or they said no. Not on the main thread. */
+    static boolean ask(String... perms) {
+        Main m = shown; if (m == null) return false;
+        boolean all = true; for (String p : perms) all &= m.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED; if (all) return true;
+        java.util.concurrent.CountDownLatch l = new java.util.concurrent.CountDownLatch(1); int[] code = new int[1];
+        m.runOnUiThread(() -> { synchronized (m.asked) { code[0] = ++m.askNo; m.asked.put(code[0], l); } m.requestPermissions(perms, code[0]); });
+        try { l.await(120, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { return false; }
+        boolean ok = false; for (String p : perms) ok |= m.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED; return ok;
+    }
+    @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) { java.util.concurrent.CountDownLatch l; synchronized (asked) { l = asked.remove(code); } if (l != null) l.countDown(); }
+    @Override protected void onResume() { super.onResume(); visible = true; shown = this; for (TerminalSession s : Box.sessions) s.updateTerminalSessionClient(this); term.onScreenUpdated(); }
+    @Override protected void onPause() { visible = false; if (shown == this) shown = null; getPreferences(0).edit().putInt("tabs", Box.sessions.size()).putInt("current", current).putFloat("font", fontPx).apply(); super.onPause(); }
 
     // ---- The screen ----
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
@@ -125,7 +156,7 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
     private void menu(View at) {
         PopupMenu m = new PopupMenu(this, at); Menu u = m.getMenu();
         u.add(0, 1, 0, "New session"); u.add(0, 2, 0, "Close this session"); u.add(0, 3, 0, "Paste"); u.add(0, 9, 0, "Find in output");
-        u.add(0, 10, 0, "Settings"); u.add(0, 11, 0, "Logs");
+        u.add(0, 10, 0, "Settings"); u.add(0, 11, 0, "Logs"); u.add(0, 17, 0, "Floating terminal"); u.add(0, 18, 0, "Script shortcut on the home screen");
         u.add(0, 12, 0, Box.wakeLocked() ? "Keep running: on (tap to turn off)" : "Keep running (wake lock)");
         if (!getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) u.add(0, 13, 0, "Battery: let NixBox run unrestricted");
         u.add(0, 14, 0, "Back up home folder"); u.add(0, 15, 0, "Restore home folder"); u.add(0, 16, 0, "Install Linux from a file");
@@ -140,6 +171,7 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
             case 9: find(); break; case 10: settings(); break; case 11: logs(); break;
             case 12: startService(new Intent(this, Box.class).setAction(Box.wakeLocked() ? "unlock" : "lock")); break;
             case 13: unrestricted(); break;
+            case 17: floating(); break; case 18: pinScript(); break;
             case 14: pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zstd").putExtra(Intent.EXTRA_TITLE, "nixbox-home-" + new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(new java.util.Date()) + ".tar.zst"), PICK_BACKUP); break;
             case 15: pick(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_RESTORE); break;
             case 16: pick(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_ROOTFS); break;
@@ -198,12 +230,35 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
                     startActivity(Intent.createChooser(i, "Share the logs")); } catch (Exception e) { toast("Cannot share: " + e.getMessage()); } })
                 .setNeutralButton("Copy", (d, w) -> onCopyTextToClipboard(session(), v.getText().toString())).setNegativeButton("Close", null).show(); }); }, "logs").start();
     }
+    // ---- floating terminal, shortcuts ----
+    private boolean overlay() {
+        if (android.provider.Settings.canDrawOverlays(this)) return true;
+        try { startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))); } catch (ActivityNotFoundException e) { toast("Not available on this phone"); }
+        say("Allow \"Appear on top\" for NixBox CLI, then choose Floating terminal again."); return false;
+    }
+    private void floating() { if (!overlay()) return; startService(new Intent(this, FloatTerm.class)); moveTaskToBack(true); }
+    /** A home screen icon for one script of ~/.shortcuts (Android 8+ pins it after asking the user). */
+    private void pinScript() {
+        List<Scripts.Script> all = Scripts.list(this, Scripts.SHORTCUTS, true);
+        if (all.isEmpty()) { say("No scripts in ~/.shortcuts yet. For example:\n  mkdir -p ~/.shortcuts/tasks\n  printf '#!/bin/sh\\nhtop\\n' > ~/.shortcuts/htop; chmod +x ~/.shortcuts/htop\nScripts in ~/.shortcuts/tasks run without a terminal (a notification says how they ended).\nThere is a widget too: long press the home screen, Widgets, NixBox CLI."); return; }
+        String[] names = new String[all.size()]; for (int i = 0; i < names.length; i++) names[i] = all.get(i).name;
+        new AlertDialog.Builder(this).setTitle("Shortcut for which script?").setItems(names, (d, w) -> {
+            Scripts.Script s = all.get(w); android.content.pm.ShortcutManager sm = getSystemService(android.content.pm.ShortcutManager.class);
+            if (sm == null || !sm.isRequestPinShortcutSupported()) { toast("This launcher does not take shortcuts; use the widget"); return; }
+            Intent run = new Intent(this, RunScript.class).setAction(RunScript.ACTION).putExtra(RunScript.NAME, s.name).putExtra(RunScript.TOKEN, Scripts.token(this));
+            String label = s.name.substring(s.name.indexOf('/') + 1);
+            sm.requestPinShortcut(new android.content.pm.ShortcutInfo.Builder(this, "script:" + s.name).setShortLabel(label.length() > 24 ? label.substring(0, 24) : label).setLongLabel(label)
+                .setIcon(android.graphics.drawable.Icon.createWithResource(this, R.drawable.icon)).setIntent(run).build(), null);
+        }).show();
+    }
     // ---- settings ----
     private void settings() {
         android.content.SharedPreferences p = Extras.prefs(this);
         String[] items = { "Colours: " + Extras.THEMES[Extras.theme(this)], "Persian and Arabic text (right to left): " + (Extras.bidi(this) ? "on" : "off"),
             "Font: " + (p.getBoolean("customFont", false) ? "~/.config/nixbox/font.ttf" : "Android's monospace"), "Sessions in tmux (keep them when a tab closes): " + (Extras.tmux(this) ? "on" : "off"),
-            "Edit the extra keys (~/.config/nixbox/keys)", "Reload keys and font" };
+            "Edit the extra keys (~/.config/nixbox/keys)", "Reload keys and font",
+            "Start Linux when the phone starts: " + (p.getBoolean("bootStart", false) ? "on" : "off") + " (boot scripts in ~/.config/nixbox/boot start it anyway)",
+            "Allow location (termux-location, Wi-Fi scan)", "Let NixBox show windows over other apps (floating terminal, dialogs from Linux)" };
         new AlertDialog.Builder(this).setTitle("Settings").setItems(items, (d, w) -> { switch (w) {
             case 0: new AlertDialog.Builder(this).setTitle("Colours").setSingleChoiceItems(Extras.THEMES, Extras.theme(this), (x, t) -> { p.edit().putInt("theme", t).apply(); x.dismiss(); restyle(); }).show(); break;
             case 1: p.edit().putBoolean("bidi", !Extras.bidi(this)).apply(); com.termux.view.TerminalRenderer.sBidi = Extras.bidi(this); term.invalidate(); break;
@@ -213,6 +268,9 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
             case 4: { File k = Extras.keysFile(this); if (!k.exists()) try { Box.write(k, Extras.DEFAULT_KEYS); } catch (java.io.IOException e) { toast(e.getMessage()); }
                 TerminalSession s = session(); if (s != null) s.write("nano ~/.config/nixbox/keys\r"); break; }
             case 5: restyle(); break;
+            case 6: p.edit().putBoolean("bootStart", !p.getBoolean("bootStart", false)).apply(); say("Linux " + (p.getBoolean("bootStart", false) ? "starts" : "does not start") + " when the phone starts" + (Scripts.list(this, Scripts.BOOT, false).isEmpty() ? "." : " (it starts anyway while there are boot scripts).") + "\nOn Samsung, NixBox must not be a \"Deep sleeping app\" for this."); break;
+            case 7: new Thread(() -> { boolean ok = ask(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION); ui.post(() -> say(ok ? "Location allowed." : "Location not allowed.")); }, "ask").start(); break;
+            case 8: overlay(); break;
         } }).show();
     }
     private void restyle() {

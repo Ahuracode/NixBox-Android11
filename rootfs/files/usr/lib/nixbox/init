@@ -22,6 +22,14 @@ uname -r > $P/osrelease; head -1 /etc/hostname > $P/hostname; echo "Linux versio
 if [ ! -s /etc/pacman.d/gnupg/trustdb.gpg ]; then
     { pacman-key --init && pacman-key --populate archlinuxarm; gpgconf --homedir /etc/pacman.d/gnupg --kill gpg-agent; } >> $L/init.log 2>&1 || echo "init: pacman-key failed" >> $L/init.log
 fi
+# 0.3.0: zsh is the login shell. A system updated from an older NixBox kept bash only because it was the default then: switch once
+# (chsh -s /bin/bash brings bash back, and this does not run again)
+if [ ! -e /var/lib/nixbox/zsh-default ] && [ -x /bin/zsh ]; then
+    grep -qx /bin/zsh /etc/shells || echo /bin/zsh >> /etc/shells
+    sed -i 's|^\(nixbox:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*\):/bin/bash$|\1:/bin/zsh|' /etc/passwd
+    [ -e /home/nixbox/.zshrc ] || { cp /etc/skel/.zshrc /home/nixbox/.zshrc && chown 1000:1000 /home/nixbox/.zshrc; }
+    mkdir -p /var/lib/nixbox && touch /var/lib/nixbox/zsh-default
+fi
 # services marked to start with the system (nbsv enable NAME)
 touch /run/nixbox/ready
 for s in /etc/nixbox/sv/*/; do

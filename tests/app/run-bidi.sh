@@ -15,11 +15,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; mkdir -p "$T/mk" "$T/c" "$T/t" "$T/gen/
 BC="$C/builder.jar:$C/asm.jar:$C/asm-tree.jar:$C/guava.jar"
 printf '%s\n' 'public class Mk { public static void main(String[] a) throws Exception { new com.android.builder.testing.MockableJarGenerator(true).createMockableJar(new java.io.File(a[0]), new java.io.File(a[1])); } }' > "$T/mk/Mk.java"
 javac -cp "$BC" -d "$T/mk" "$T/mk/Mk.java"; java -cp "$BC:$T/mk" Mk "$J" "$T/mockable.jar"
-for p in org.nixbox com.termux.view; do cat > "$T/gen/${p//./\/}/R.java" <<R
-package $p; public final class R { public static final class drawable { public static final int icon = 1, text_select_handle_left_material = 2, text_select_handle_right_material = 3; }
- public static final class string { public static final int paste_text = 4, copy_text = 5, text_selection_more = 6; } public static final class style { public static final int Term = 7; } }
-R
-done
+python3 "$H/tests/app/fake-r.py" "$H/app/res" "$T/gen" org.nixbox com.termux.view
 javac --release 11 -nowarn -encoding UTF-8 -cp "$J" -d "$T/c" $(find "$H/app/src" "$T/gen" -name '*.java')
 javac --release 11 -nowarn -encoding UTF-8 -cp "$J:$C/junit.jar:$T/c" -d "$T/t" "$H"/tests/app/bidi/*.java
 java -cp "$T/t:$T/c:$T/mockable.jar:$C/junit.jar:$C/hamcrest.jar" org.junit.runner.JUnitCore \

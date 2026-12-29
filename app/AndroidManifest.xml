@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- NixBox CLI, Samsung Galaxy A31 edition. Application id org.nixbox.cli.a31 (set by build.sh), so it installs beside upstream NixBox.
      minSdk 30 = Android 11, the Galaxy A31's last Android version; every newer API in the code is behind a version check. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.nixbox" android:versionCode="4" android:versionName="0.2.0-cli-a31">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.nixbox" android:versionCode="5" android:versionName="0.3.0-cli-a31">
   <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
   <uses-permission android:name="android.permission.INTERNET"/>
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
@@ -16,6 +16,18 @@
   <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
   <!-- optional, asked from the menu: ~/Android is the phone's shared storage -->
   <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+  <!-- 0.3.0: start with the phone (boot scripts), the floating terminal, and the Android API of the termux-* commands -->
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+  <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+  <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+  <uses-permission android:name="android.permission.VIBRATE"/>
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+  <uses-permission android:name="android.permission.SET_WALLPAPER"/>
+  <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+  <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+  <!-- Android 11 shows an app only the apps it declares: the text-to-speech engines (termux-tts-speak) -->
+  <queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>
   <application android:label="NixBox CLI" android:icon="@drawable/icon" android:theme="@style/Term" android:extractNativeLibs="true" android:allowBackup="false">
     <activity android:name=".Main" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
         android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|fontScale|locale|layoutDirection|touchscreen">
@@ -25,6 +37,22 @@
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Runs a Linux command-line system (shell and its background services) that the user started"/>
     </service>
     <!-- files of Linux for other apps (open, share, logs): only through addresses NixBox hands out with a read grant -->
+    <!-- the scripts of ~/.shortcuts from the home screen: the widget and pinned shortcuts open this; it checks the app's token -->
+    <activity android:name=".RunScript" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity=""/>
+    <receiver android:name=".Widget" android:exported="true" android:label="NixBox scripts">
+      <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
+    </receiver>
+    <service android:name=".WidgetList" android:exported="false" android:permission="android.permission.BIND_REMOTEVIEWS"/>
+    <!-- the boot scripts (~/.config/nixbox/boot, ~/.termux/boot) -->
+    <receiver android:name=".Boot" android:exported="true"><intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter></receiver>
+    <!-- the floating terminal -->
+    <service android:name=".FloatTerm" android:exported="false"/>
+    <!-- Tasker / Locale action plugin: runs scripts of ~/.config/nixbox/tasker (~/.termux/tasker) only -->
+    <activity android:name=".Tasker" android:exported="true" android:label="NixBox CLI" android:icon="@drawable/icon" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter><action android:name="com.twofortyfouram.locale.intent.action.EDIT_SETTING"/></intent-filter>
+    </activity>
+    <receiver android:name=".Tasker$Fire" android:exported="true"><intent-filter><action android:name="com.twofortyfouram.locale.intent.action.FIRE_SETTING"/></intent-filter></receiver>
     <provider android:name=".Shared" android:authorities="org.nixbox.cli.a31.files" android:exported="false" android:grantUriPermissions="true"/>
   </application>
 </manifest>

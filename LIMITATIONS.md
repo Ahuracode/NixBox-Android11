@@ -98,3 +98,18 @@ Written for the Samsung Galaxy A31 (SM-A315F, MT6768, Linux 4.14.186, Android 11
 - **Keep running** holds a partial wake lock and a Wi-Fi lock; on Samsung, also take NixBox out of "Sleeping apps" (the menu shows how).
 - **Backup** is tar + zstd of /home/nixbox (with what pkg installed); **Restore** takes only the nixbox/ folder out of a backup. Before
   Linux is replaced by an update, a backup goes to the app's own storage (Android/data/org.nixbox.cli.a31/files/backups, the last two).
+
+## Boot, widget, floating terminal, Tasker, Android API (0.3.0)
+
+- All are inside the one app (Termux needs five extra apps). Not yet checked on the Galaxy A31; tested on the JVM and with a stand-in
+  of the app's bridge only.
+- **Boot**: Android sends "booted" only after the first unlock (the app's files are encrypted until then). Samsung holds it back for
+  apps in "Deep sleeping apps".
+- **Tasker**: any app that speaks Tasker's plugin protocol can start the scripts of ~/.config/nixbox/tasker with arguments it chooses
+  (as with Termux:Tasker): keep only scripts there that are safe to run that way. "Wait for the result" waits 9 s at most.
+- **Widget and shortcuts** carry a secret of the app; reinstalling the app (not updating it) makes old shortcuts stop working.
+- **termux-dialog, termux-fingerprint, termux-wifi-enable** need NixBox on screen (Android 10+ rules); the first termux-location asks
+  for the permission there too. Not there: SMS, calls, contacts, camera photos, microphone, NFC, infrared, USB, the keystore.
+- **zsh** is the login shell from 0.3.0, also after an update (once; `chsh -s /bin/bash` goes back and stays). Scripts still use bash.
+- The normal APK is no longer debuggable (a debuggable app retries a debugger every 2 s). For adb run-as and tests/android11/run.sh
+  use NixBox-CLI-A31-debug.apk.

@@ -53,6 +53,12 @@ The app id is `org.nixbox.cli.a31`, so it installs beside upstream NixBox.
 | `open URL\|FILE`, `share FILE`, `notify TITLE TEXT`, `battery` | the phone's browser or viewer, share sheet, a notification, the battery |
 | `⋮` | paste, find in output, settings (colours, font, Persian text, tmux, extra keys), logs (view, share), keep running, battery exemption, back up / restore home, install Linux from a file, compatibility report, storage used, updates, shut down |
 | tap a link; Ctrl+Shift+V/C/T/W/F, Ctrl+Tab | opens it; with a hardware keyboard: paste, copy, new tab, close tab, find, next tab |
+| zsh | the login shell (0.3.0): completion, history search with ↑, suggestions, syntax colours; `chsh -s /bin/bash` for bash |
+| `~/.shortcuts/NAME`, `~/.shortcuts/tasks/NAME` | scripts for the home screen: the NixBox widget, or ⋮ > Script shortcut (tasks run without a terminal) |
+| `~/.config/nixbox/boot/NAME` (or `~/.termux/boot`) | run after the phone starts (Settings can also start Linux at boot) |
+| `~/.config/nixbox/tasker/NAME` (or `~/.termux/tasker`) | Tasker: Action > Plugin > NixBox CLI, with arguments and %stdout/%stderr/%result |
+| ⋮ > Floating terminal | a small terminal over other apps (needs "Appear on top") |
+| `termux-location`, `termux-sensor`, `termux-tts-speak`, `termux-vibrate`, `termux-torch`, `termux-dialog`, `termux-fingerprint`, `termux-wifi-*`, `termux-volume`, ... | Termux:API's commands (31 of them, same options and JSON) |
 | `~/.config/nixbox/keys` | the row of extra keys, one `LABEL SEQUENCE` a line (Settings > Edit the extra keys) |
 
 The user is `nixbox`, password `nixbox`; `sudo` asks for none. sshd listens on 127.0.0.1:8022 only and is off until you start it.

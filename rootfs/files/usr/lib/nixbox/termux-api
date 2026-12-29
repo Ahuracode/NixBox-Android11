@@ -1,0 +1,74 @@
+#!/bin/bash
+# The termux-* commands of Termux:API, answered by the NixBox app through its bridge (nixbox-bridge). /usr/bin/termux-NAME links here;
+# options and JSON output follow Termux's, so scripts written for Termux run unchanged. Android asks for a permission (location) while
+# NixBox is on screen; dialogs and the fingerprint need NixBox on screen.
+set -o pipefail
+me=${0##*/}; B=nixbox-bridge
+die() { echo "$me: $*" >&2; exit 2; }
+usage() { echo "usage: $me $*" >&2; exit 2; }
+text_or_stdin() { if [ $# -gt 0 ]; then printf '%s' "$*"; else cat; fi; }
+case $me in
+termux-location)
+    p=gps r=once; while getopts p:r:h o; do case $o in p) p=$OPTARG;; r) r=$OPTARG;; *) usage "[-p gps|network|passive] [-r once|last|updates]";; esac; done
+    case $p in gps|network|passive) ;; *) die "provider is gps, network or passive";; esac
+    [ "$r" = updates ] && { while $B location "$p" once; do echo; sleep 5; done; exit; }
+    exec $B location "$p" "$r";;
+termux-sensor)
+    l=0 s= n=1 d=1000 a=0; while getopts las:n:d:h o; do case $o in l) l=1;; a) a=1;; s) s=$OPTARG;; n) n=$OPTARG;; d) d=$OPTARG;; *) usage "-l | -a | -s NAME[,NAME] [-n COUNT] [-d DELAY_MS]";; esac; done
+    [ $l = 1 ] && exec $B sensor-list
+    [ $a = 1 ] && s=$($B sensor-list | sed -n 's/^ *"\(.*\)",\{0,1\}$/\1/p' | paste -sd,)
+    [ -n "$s" ] || usage "-l | -a | -s NAME[,NAME] [-n COUNT] [-d DELAY_MS]"
+    exec $B sensor "$s" "$n" "$d";;
+termux-tts-speak)
+    l= p=1 r=1 e= s=NOTIFICATION; while getopts l:p:r:e:s:n:v:h o; do case $o in l) l=$OPTARG;; p) p=$OPTARG;; r) r=$OPTARG;; e) e=$OPTARG;; s) s=$OPTARG;; n|v) ;; *) usage "[-e ENGINE] [-l LANG] [-p PITCH] [-r RATE] [-s STREAM] [TEXT]  (no TEXT: stdin)";; esac; done
+    shift $((OPTIND - 1)); t=$(text_or_stdin "$@"); exec $B tts "$t" "$l" "$p" "$r" "$e" "$s";;
+termux-tts-engines) exec $B tts-engines;;
+termux-vibrate)
+    d=1000 f=0; while getopts d:fh o; do case $o in d) d=$OPTARG;; f) f=1;; *) usage "[-d MS] [-f (also in silent mode)]";; esac; done
+    exec $B vibrate "$d" "$f";;
+termux-torch) case ${1:-} in on|off) exec $B torch "$1";; *) usage "on|off";; esac;;
+termux-camera-info) exec $B camera-info;;
+termux-wifi-connectioninfo) exec $B wifi-info;;
+termux-wifi-scaninfo) exec $B wifi-scan;;
+termux-wifi-enable) case ${1:-} in true|false) exec $B wifi-enable "$1";; *) usage "true|false";; esac;;
+termux-volume)
+    if [ $# = 0 ]; then exec $B volume; elif [ $# = 2 ]; then exec $B volume "$1" "$2"; else usage "[STREAM VOLUME]  (streams: call system ring music alarm notification)"; fi;;
+termux-brightness) [ $# = 1 ] || usage "0..255|auto"; exec $B brightness "$1";;
+termux-toast)
+    s=0; while getopts sb:c:g:h o; do case $o in s) s=1;; b|c|g) ;; *) usage "[-s (short)] [TEXT]  (no TEXT: stdin)";; esac; done
+    shift $((OPTIND - 1)); t=$(text_or_stdin "$@"); exec $B toast "$t" "$s";;
+termux-dialog)
+    w=text t= i= v=
+    if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then w=$1; shift; fi
+    while getopts t:i:v:mnph o; do case $o in t) t=$OPTARG;; i) i=$OPTARG;; v) v=$OPTARG;; m) w=multiline;; n) w=number;; p) w=password;; *) usage "[confirm|text|radio|sheet] [-t TITLE] [-i HINT] [-v \"A,B,C\"] [-m|-n|-p]";; esac; done
+    case $w in text|confirm|radio|sheet|multiline|number|password) ;; spinner) w=radio;; *) die "unknown dialog $w";; esac
+    exec $B dialog "$w" "${t:-NixBox}" "$i" "$v";;
+termux-fingerprint)
+    t="NixBox" d="Confirm it is you"; while getopts t:d:s:c:h o; do case $o in t) t=$OPTARG;; d) d=$OPTARG;; s|c) ;; *) usage "[-t TITLE] [-d DESCRIPTION]";; esac; done
+    exec $B fingerprint "$t" "$d";;
+termux-telephony-deviceinfo) exec $B telephony;;
+termux-audio-info) exec $B audio-info;;
+termux-download)
+    t= d=; while getopts t:d:p:h o; do case $o in t) t=$OPTARG;; d) d=$OPTARG;; p) ;; *) usage "[-t TITLE] [-d DESCRIPTION] URL";; esac; done
+    shift $((OPTIND - 1)); [ $# = 1 ] || usage "[-t TITLE] [-d DESCRIPTION] URL"; exec $B download "$1" "$t" "$d";;
+termux-media-scan)
+    [ $# -gt 0 ] || usage "FILE..."; args=(); for f in "$@"; do args+=("$(realpath -m -- "$f")"); done; exec $B media-scan "${args[@]}";;
+termux-wallpaper)
+    f= l=0; while getopts f:lh o; do case $o in f) f=$OPTARG;; l) l=1;; *) usage "-f FILE [-l (lock screen)]";; esac; done
+    [ -n "$f" ] || usage "-f FILE [-l (lock screen)]"; exec $B wallpaper "$(realpath -m -- "$f")" "$l";;
+termux-clipboard-get) exec clip-paste;;
+termux-clipboard-set) exec clip-copy "$@";;
+termux-notification)
+    t=NixBox c= id=0; while getopts t:c:i:h-: o; do case $o in t) t=$OPTARG;; c) c=$OPTARG;; i) id=$OPTARG;;
+        -) case $OPTARG in title=*) t=${OPTARG#*=};; content=*) c=${OPTARG#*=};; id=*) id=${OPTARG#*=};; *) ;; esac;; *) usage "-t TITLE [-c CONTENT] [-i ID]";; esac; done
+    [ -n "$c" ] || [ -t 0 ] || c=$(cat); exec $B notify "$t" "$c" "$id";;
+termux-notification-remove) [ $# = 1 ] || usage "ID"; exec $B notify-remove "$1";;
+termux-battery-status)
+    $B battery | awk -F': ' 'BEGIN{print "{"} {k=$1; v=$2; gsub(/ /,"_",k); if (v ~ /^[0-9.]+( [CV])?$/) { sub(/ [CV]$/,"",v); printf "%s  \"%s\": %s", (n++?",\n":""), k, v } else printf "%s  \"%s\": \"%s\"", (n++?",\n":""), k, v} END{print "\n}"}';;
+termux-open|termux-open-url) [ $# -ge 1 ] || usage "URL|FILE"; exec open "${@: -1}";;
+termux-share) [ $# -ge 1 ] || usage "FILE"; exec share "${@: -1}";;
+termux-wake-lock) exec $B wake lock;;
+termux-wake-unlock) exec $B wake unlock;;
+termux-widget-refresh|nixbox-widget-refresh) exec $B widget-refresh;;
+*) die "unknown command (NixBox has: $(ls /usr/bin | grep '^termux-' | tr '\n' ' '))";;
+esac

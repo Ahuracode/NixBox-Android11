@@ -19,6 +19,10 @@ check "uname -r is the phone's kernel, not a fake one" sh -c '! uname -r | grep 
 
 # shell init
 check "login shell reads profile and .bashrc (PS1 set)" bash -ic '[ -n "$PS1" ] && [ "$LANG" = en_US.UTF-8 ]'
+check "login shell is zsh (0.3.0)" sh -c 'getent passwd nixbox | grep -q ":/bin/zsh$" || grep -q "^nixbox:.*:/bin/zsh$" /etc/passwd'
+check "zsh reads /etc/zsh/zshrc: prompt, history, completion" zsh -ic '[[ $PROMPT == *%n@%m* ]] && [[ $HISTFILE == ~/.zsh_history ]] && (( $+functions[compdef] ))'
+check "zsh plugins: suggestions and syntax colours" zsh -ic '(( $+functions[_zsh_autosuggest_start] )) && (( $+functions[_zsh_highlight] ))'
+check "termux-* commands are there" sh -c 'for c in termux-location termux-vibrate termux-tts-speak termux-dialog termux-sensor termux-notification; do command -v $c >/dev/null || exit 1; done'
 check "prompt is nixbox@galaxy-a31:~\$" sh -c 'bash -ic "echo \"\${PS1@P}\"" 2>/dev/null | sed "s/\x1b\[[0-9;]*m//g; s/\x01\|\x02//g" | grep -q "nixbox@galaxy-a31:~\\$"'
 
 # interactive-style commands

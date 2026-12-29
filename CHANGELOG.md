@@ -2,6 +2,28 @@
 
 Fork of [ecooxai/nixbox](https://github.com/ecooxai/nixbox) at 8bc044d (beta 0.2.4), with the author's permission (see NOTICE).
 
+## 0.3.0-cli-a31 — 2026-12-29 (prerelease)
+
+What Termux keeps in five extra apps, inside NixBox, and zsh as the shell. Kept to the Galaxy A31: Android 11 (API 30) calls only.
+- **Boot** (as Termux:Boot): scripts in ~/.config/nixbox/boot (or ~/.termux/boot) run after the phone starts; Settings: start Linux at boot.
+- **Widget** (as Termux:Widget): the scripts of ~/.shortcuts on the home screen, one tap each; ~/.shortcuts/tasks run without a terminal
+  and say how they ended in a notification. ⋮ > Script shortcut pins one script as an icon. Both carry a secret of the app.
+- **Floating terminal** (as Termux:Float): its own session over other apps; move, resize, shrink, open NixBox; takes the keyboard on a tap.
+- **Tasker** (as Termux:Tasker): action plugin for ~/.config/nixbox/tasker (or ~/.termux/tasker) with arguments and %variables, and
+  %stdout, %stderr, %result when it waits.
+- **Android API** (as Termux:API): 31 termux-* commands with Termux's options and JSON: location (Android 11's getCurrentLocation),
+  sensor, tts-speak, tts-engines, vibrate, torch, camera-info, wifi-connectioninfo, wifi-scaninfo, wifi-enable, volume, brightness,
+  toast, dialog (text, confirm, radio, password, number), fingerprint, telephony-deviceinfo, audio-info, download, media-scan,
+  wallpaper, clipboard-get/set, notification, notification-remove, battery-status, open, open-url, share, wake-lock, wake-unlock.
+- **zsh** is the login shell: completion, ↑ searches history for what is typed, suggestions, syntax colours, git branch in the prompt.
+  An updated system switches once from bash; `chsh -s /bin/bash` goes back.
+- From the first log of a real Galaxy A31 (thank you): the APK is no longer debuggable (the log showed a debugger retry every 2 s, which
+  wakes the phone; NixBox-CLI-A31-debug.apk is for adb tests); Logs leave out Android's window and input noise and now show why Android
+  ended the app before (ApplicationExitInfo: Linux had started five times in two hours) and how it treats NixBox (memory, battery
+  optimization, standby bucket); at the first start NixBox asks once for the battery exemption; `pkg i` says when a package is already
+  in the base system.
+- Tests: tests/app/run-jvm.sh 43 (log filter, script names), tests/rootfs/run-tools.sh 28 (15 for termux-*), cli-suite zsh checks.
+
 ## 0.2.0-cli-a31 — 2026-12-29 (prerelease)
 
 New features, then a debugging pass and tests for each. Everything is kept to what the Galaxy A31 has: ARMv8.0 code for the Helio P65

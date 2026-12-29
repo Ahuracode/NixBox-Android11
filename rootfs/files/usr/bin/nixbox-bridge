@@ -11,7 +11,9 @@ if [ $in = 1 ]; then b=$(base64 -w0); line+=" ${b:--}"; fi
 for a in "$@"; do if [ -n "$a" ]; then line+=" $(printf "%s" "$a" | base64 -w0)"; else line+=" -"; fi; done
 { exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null || { echo "nixbox-bridge: cannot reach the NixBox app (port $port)" >&2; exit 3; }
 printf '%s\n' "$line" >&3
-IFS= read -r -t 30 answer <&3 || { echo "nixbox-bridge: no answer from the app" >&2; exit 4; }
+# most answers come at once; speech, dialogs, the fingerprint and a GPS fix wait for the world (up to 10 minutes)
+case $cmd in tts|dialog|fingerprint|location|sensor) wait=660;; *) wait=${NIXBOX_BRIDGE_TIMEOUT:-30};; esac
+IFS= read -r -t "$wait" answer <&3 || { echo "nixbox-bridge: no answer from the app in $wait s" >&2; exit 4; }
 exec 3>&-
 case $answer in
 OK) ;;

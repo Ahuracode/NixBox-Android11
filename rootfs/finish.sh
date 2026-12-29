@@ -26,11 +26,11 @@ $S install -D -m755 "$HERE/../tests/cli-suite.sh" "$O/usr/lib/nixbox/tests/cli-s
 $S bash -ec 'cd "$1"; V=$2
   echo "$V-cli" > usr/lib/nixbox/version
   if ! grep -q ^nixbox: etc/passwd; then
-    echo "nixbox:x:1000:1000::/home/nixbox:/bin/bash" >> etc/passwd; echo "nixbox:x:1000:" >> etc/group; echo "nixbox:!*::" >> etc/gshadow
+    echo "nixbox:x:1000:1000::/home/nixbox:/bin/zsh" >> etc/passwd; echo "nixbox:x:1000:" >> etc/group; echo "nixbox:!*::" >> etc/gshadow
     sed -i "s/^wheel:x:\([0-9]*\):.*/wheel:x:\1:nixbox/" etc/group; sed -i "s/^\(wheel:[^:]*:[^:]*\):.*/\1:nixbox/" etc/gshadow
     echo "nixbox:$(openssl passwd -6 nixbox):20000:0:99999:7:::" >> etc/shadow
   fi
-  mkdir -p home/nixbox android run/user/1000 run/nixbox var/log/nixbox/sv; cp -r etc/skel/.bash* home/nixbox/; ln -sfn /android/storage home/nixbox/Android
+  mkdir -p home/nixbox android run/user/1000 run/nixbox var/log/nixbox/sv; cp -r etc/skel/.bash* etc/skel/.zshrc home/nixbox/; grep -qx /bin/zsh etc/shells || echo /bin/zsh >> etc/shells; mkdir -p var/lib/nixbox; touch var/lib/nixbox/zsh-default; ln -sfn /android/storage home/nixbox/Android
   chmod 700 home/nixbox; chown -R -h 1000:1000 home/nixbox run/user/1000
   bash usr/lib/nixbox/sysusers .     # the users and groups of sysusers.d (alpm, nobody, wheel ...), without systemd
   chown 0:0 etc/sudoers.d/nixbox; chmod 440 etc/sudoers.d/nixbox

@@ -12,3 +12,5 @@ pacman archlinuxarm-keyring ca-certificates sudo shadow
 openssh git curl wget iproute2 iputils
 # Small extras for a terminal system
 htop tzdata tmux
+# The login shell (0.3.0+): zsh with completions, suggestions from history and syntax colours; bash stays for scripts
+zsh zsh-completions zsh-autosuggestions zsh-syntax-highlighting

@@ -29,7 +29,7 @@ public class Box extends Service {
     private static volatile boolean ready, failed, stopping;
     private static volatile Process init;
     private static Thread thread;
-    private static boolean update;
+    private static boolean update; private static volatile boolean bootPending;
     static Context app;
     private static PowerManager.WakeLock wake; private static android.net.wifi.WifiManager.WifiLock wifi;
     /** Whether the phone is kept awake for Linux (the menu's "Keep running"): long jobs, sshd and downloads go on with the screen off. */
@@ -37,7 +37,7 @@ public class Box extends Service {
 
     static String root(Context c) { return "/data/data/" + c.getPackageName() + "/r"; }
     static String lib(Context c, String n) { return c.getApplicationInfo().nativeLibraryDir + "/lib" + n + ".so"; }
-    static void say(String s) { synchronized (lock) { status = s; lock.notifyAll(); } Log.i(TAG, s); }
+    static void say(String s) { synchronized (lock) { status = s; lock.notifyAll(); } if (!s.isEmpty()) Log.i(TAG, s); }
     /** Whether Linux is installed. */
     static boolean installed(Context c) { return new File(root(c), ".complete").exists() || new File(root(c) + ".old/.complete").exists(); }
     static String version(Context c) { String v = Device.read(root(c) + "/usr/lib/nixbox/version"); return v.isEmpty() ? "?" : v; }
@@ -53,6 +53,7 @@ public class Box extends Service {
     @Override public int onStartCommand(Intent i, int flags, int id) {
         app = getApplicationContext();
         if (i != null && "stop".equals(i.getAction())) { stop(); return START_NOT_STICKY; }
+        if (i != null && "boot".equals(i.getAction())) bootPending = true;     // the phone started: run the boot scripts once Linux is ready
         if (i != null && ("lock".equals(i.getAction()) || "unlock".equals(i.getAction()))) Extras.prefs(this).edit().putBoolean("wakeLock", "lock".equals(i.getAction())).apply();
         keepAwake(Extras.wakeLock(this));
         NotificationManager nm = getSystemService(NotificationManager.class);
@@ -133,7 +134,8 @@ public class Box extends Service {
                 Process p = b.start(); init = p;
                 Thread log = new Thread(() -> { try (BufferedReader in = new BufferedReader(new InputStreamReader(p.getInputStream()))) { for (String l; (l = in.readLine()) != null; ) Log.i(TAG, "init: " + l); } catch (IOException ignored) { } }, "init-log"); log.start();
                 for (int i = 0; i < 300 && !new File(r, "run/nixbox/ready").exists() && p.isAlive(); i++) SystemClock.sleep(100);
-                if (p.isAlive() && new File(r, "run/nixbox/ready").exists()) { Bridge.start(this, r); synchronized (lock) { ready = true; failed = false; status = ""; lock.notifyAll(); } Log.i(TAG, "Linux is ready"); }
+                if (p.isAlive() && new File(r, "run/nixbox/ready").exists()) { Bridge.start(this, r); synchronized (lock) { ready = true; failed = false; status = ""; lock.notifyAll(); } Log.i(TAG, "Linux is ready");
+                    if (bootPending) { bootPending = false; Context app = getApplicationContext(); new Thread(() -> Scripts.boot(app), "boot-scripts").start(); } }
                 int code = p.waitFor(); ready = false; init = null;
                 if (stopping) break;
                 Log.w(TAG, "init ended with code " + code);
@@ -186,19 +188,32 @@ public class Box extends Service {
     }
 
     /** Starts a login shell as the user nixbox on a new pseudo terminal, after the banner and once Linux is ready. */
-    static TerminalSession.Starter shell(Context c, int number) {
+    /** The login shell of the user nixbox, from /etc/passwd (zsh since 0.3.0; chsh changes it); bash when it names nothing that exists. */
+    static String loginShell(Context c) {
+        String r = root(c);
+        for (String l : Device.read(r + "/etc/passwd").split("\n")) { String[] f = l.split(":", -1);
+            if (f.length >= 7 && f[0].equals("nixbox") && f[6].startsWith("/") && !f[6].contains("..") && new File(r + f[6]).exists()) return f[6]; }
+        return "/bin/bash";
+    }
+    static TerminalSession.Starter shell(Context c, int number) { return shell(c, number, null); }
+    /** script: a script of ~/.shortcuts (Linux path) to run in this terminal instead of an interactive shell; Enter closes it after. */
+    static TerminalSession.Starter shell(Context c, int number, String script) {
         return (session, rows, cols) -> {
             session.appendLocal(Device.banner());
             session.appendLocal("Initializing Linux...\r\n");
             if (!await(s -> session.appendLocal("  " + s.replace("\n", "\r\n") + "\r\n"), 15 * 60_000L)) return null;
             session.appendLocal("Starting shell...\r\n\r\n");
             String r = root(c);
-            List<String> cmd = new ArrayList<>(Arrays.asList(lib(c, "nbpty"), "" + rows, "" + cols, lib(c, "nixbox"), r, "1000", "/home/nixbox", "/bin/bash", "--login"));
+            String sh = loginShell(c);
+            List<String> cmd = new ArrayList<>(Arrays.asList(lib(c, "nbpty"), "" + rows, "" + cols, lib(c, "nixbox"), r, "1000", "/home/nixbox"));
+            if (script != null)    // a shortcut: the script, then a line saying how it ended
+                cmd.addAll(Arrays.asList("/bin/bash", "--login", "-c", "if [ -x \"$0\" ]; then \"$0\"; else bash \"$0\"; fi; c=$?; printf '\\n\\033[2m[%s ended with %d; Enter closes this tab]\\033[0m' \"${0##*/}\" $c", script));
             // tmux: the session lives on when its tab is closed; a tab with the same number returns to it
-            if (Extras.tmux(c)) cmd.addAll(Arrays.asList("-c", "command -v tmux >/dev/null || { echo 'Installing tmux...'; pkg i tmux; }; command -v tmux >/dev/null && exec tmux new-session -A -s tab" + number + "; exec bash --login"));
+            else if (Extras.tmux(c)) cmd.addAll(Arrays.asList(sh, "--login", "-c", "command -v tmux >/dev/null || { echo 'Installing tmux...'; pkg i tmux; }; command -v tmux >/dev/null && exec tmux new-session -A -s tab" + number + "; exec " + sh + " --login"));
+            else cmd.addAll(Arrays.asList(sh, "--login"));
             ProcessBuilder b = new ProcessBuilder(cmd);
             Map<String, String> e = b.environment(); e.clear();
-            e.put("HOME", "/home/nixbox"); e.put("USER", "nixbox"); e.put("LOGNAME", "nixbox"); e.put("SHELL", "/bin/bash");
+            e.put("HOME", "/home/nixbox"); e.put("USER", "nixbox"); e.put("LOGNAME", "nixbox"); e.put("SHELL", sh);
             e.put("TERM", "xterm-256color"); e.put("COLORTERM", "truecolor"); e.put("LANG", "en_US.UTF-8"); e.put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin");
             e.put("TZ", TimeZone.getDefault().getID()); e.put("NIXBOX_SESSION", "" + number);
             if (new File(r, "debug").exists()) e.put("NIXBOX_DEBUG", "1");
