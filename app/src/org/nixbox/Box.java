@@ -77,7 +77,7 @@ public class Box extends Service {
         else { InputStream a; long n0; try { android.content.res.AssetFileDescriptor d = getAssets().openFd("rootfs.tar.zst"); n0 = d.getLength(); a = d.createInputStream(); } catch (FileNotFoundException e) { f = download(); n0 = f.length(); a = new FileInputStream(f); } total = n0; in = a; }
         new File(r).mkdirs(); Process p = new ProcessBuilder(lib("unpack"), "-", r).redirectErrorStream(true).start(); byte[] buf = new byte[1 << 20]; long done = 0; int n, last = -1;
         try (OutputStream out = p.getOutputStream()) { while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); done += n; int c = (int) (done * 100 / total); if (c != last) say("Unpacking Linux: " + (last = c) + "%"); } } catch (IOException e) { Log.e(TAG, "unpack", e); }
-        in.close(); String err = new String(p.getInputStream().readAllBytes()); if (p.waitFor() != 0) throw new IOException(err.isEmpty() ? "unpacking failed" : err);
+        in.close(); String err = new String(p.getInputStream().readAllBytes()); int code = p.waitFor(); if (code != 0) throw new IOException("unpacking Linux failed with code " + code + (err.isBlank() ? "" : "\n" + err.trim()));
         new File(getFilesDir(), "rootfs.tar.zst").delete(); if (!keep) new File(r, ".complete").createNewFile();
     }
     /** The latest Linux from GitHub, into the app's own files. */

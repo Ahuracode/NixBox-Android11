@@ -23,8 +23,8 @@ static int fill(void) {      // the next part of the tar stream; 0 at its end
     while (!o.pos) {
         if (ib.pos == ib.size) {
             long n = SC(__NR_read, src, in, IN); if (n < 0) fail("reading", "the archive", n); if (!n) return 0;
-            ib.size = n; ib.pos = 0; done += n; long c = src ? done * 100 / total : -1;
-            if (c != shown) { char m[8], *p = putnum(m, shown = c); *p++ = '\n'; SC(__NR_write, 1, m, p - m); }
+            ib.size = n; ib.pos = 0; done += n; 
+            long c = src ? (long)(done * 100 / total) : -1; if (src && c != shown) { char m[24], *p = putnum(m, shown = c); *p++ = '\n'; SC(__NR_write, 1, m, p - m); }
         }
         size_t r = ZSTD_decompressStream(z, &o, &ib); if (ZSTD_isError(r)) fail("bad data:", ZSTD_getErrorName(r), 0); ended = !r;
     }

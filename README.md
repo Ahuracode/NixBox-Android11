@@ -6,6 +6,19 @@ NixBox is an ordinary Android app with Arch Linux ARM64 inside: a full X11 deskt
 Linux programs run directly on the processor as Android processes. The few system calls that Android forbids are caught (seccomp) and answered
 inside the process, so there is no layer in between that costs speed.
 
+## Thanks to
+
+NixBox stands on the work of others:
+
+- [PocketNT](https://github.com/everettjf/PocketNT) runs Windows programs on Android without a virtual machine. NixBox began as "the same, for Linux".
+- [iDroid](https://github.com/tiann/iDroid) runs iOS on Android, and gave PocketNT its idea.
+- [Arch Linux ARM](https://archlinuxarm.org) and [Arch Linux](https://archlinux.org): the system inside, and every program `pkg` installs.
+- [Mesa](https://mesa3d.org), with Turnip and zink: the GPU driver, with [our changes](rootfs/mesa.patch). [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) and [libepoxy](https://github.com/anholt/libepoxy): the GPU on other phones.
+- [X.Org](https://www.x.org), [systemd](https://systemd.io), [PulseAudio](https://www.freedesktop.org/wiki/Software/PulseAudio/), [OpenSSH](https://www.openssh.com) and [Chromium](https://www.chromium.org): the desktop, services, sound, SSH and browser.
+- [Zstandard](https://github.com/facebook/zstd) unpacks Linux on the phone, and [Aurora](https://github.com/ecooxai/aurora-wm) is the desktop.
+
+Each has its own license.
+
 ## Why
 
 - **Fast.** Programs run natively, and on Snapdragon phones Linux talks to the GPU directly: Vulkan by Mesa Turnip, OpenGL by zink on top of it. The desktop runs at up to 120 frames a second.
@@ -18,6 +31,8 @@ inside the process, so there is no layer in between that costs speed.
 1. Download `NixBox.apk` from the [latest release](https://github.com/ecooxai/nixbox/releases/latest) and open it on an ARM64 phone.
 2. The first start downloads Linux: about 300 MB for the full edition, 150 MB for the lite one. Keep about 2.5 GB free (1.6 GB for lite).
 3. The desktop opens by itself after 6 seconds, or press **Linux desktop** at the top right.
+
+**"Could not start: 18446744073709551615"?** That is a fault of 0.2.0 on phones with a newer kernel. It is fixed in [NixBox Beta](https://github.com/ecooxai/nixbox/releases/tag/nixbox-beta), which installs beside NixBox, with its own Linux and home folder.
 
 | Edition | Contains |
 |---|---|
@@ -93,7 +108,7 @@ The desktop is [Aurora](https://github.com/ecooxai/aurora-wm).
     ./xdriver/build.sh              the X driver
     ./rootfs/build.sh               packages (rootfs/packages.txt)
     EDITION=full ./rootfs/finish.sh the image, with the latest release of Aurora (AURORA=v0.6.7 takes that one); EDITION=lite; LEVEL=22 for a release
-    ./app/build.sh                  ~/nixbox-work/out/NixBox.apk
+    ./app/build.sh                  ~/nixbox-work/out/NixBox.apk; BETA=1: NixBox-beta.apk, an app of its own that takes Linux from the release nixbox-beta
 
 It needs Docker, clang 15, Android's public headers (AOSP) and a few system libraries copied from a phone; there is no Gradle and no NDK. A release holds `NixBox.apk`, `rootfs-full.tar.zst`, `rootfs-lite.tar.zst` and `latest.json`, which the app reads.
 

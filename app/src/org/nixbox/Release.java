@@ -8,25 +8,25 @@ import java.security.*;
 import java.util.function.IntConsumer;
 import org.json.*;
 
-/** The latest release on GitHub: latest.json names the app and the two editions of Linux, their versions, sizes and checksums. */
+/** The latest release on GitHub, or for NixBox Beta the one named nixbox-beta: latest.json names the app and the two editions of Linux, their versions, sizes and checksums. */
 final class Release {
-    static final String URL = "https://github.com/ecooxai/nixbox/releases/latest/download/";
-    final String version, file, sha; final int code; final long size;
-    private Release(JSONObject o) throws JSONException { version = o.getString("version"); file = o.getString("file"); sha = o.getString("sha256"); size = o.getLong("size"); code = o.optInt("code"); if (!file.matches("[A-Za-z0-9._-]+")) throw new JSONException("file name"); }
-    private static HttpURLConnection open(String name, long from) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(URL + name).openConnection(); c.setConnectTimeout(15000); c.setReadTimeout(30000); if (from > 0) c.setRequestProperty("Range", "bytes=" + from + "-");
+    private static final String URL = "https://github.com/ecooxai/nixbox/releases/";
+    final String base, version, file, sha; final int code; final long size;
+    private Release(String from, JSONObject o) throws JSONException { base = from; version = o.getString("version"); file = o.getString("file"); sha = o.getString("sha256"); size = o.getLong("size"); code = o.optInt("code"); if (!file.matches("[A-Za-z0-9._-]+")) throw new JSONException("file name"); }
+    private static HttpURLConnection open(String url, long from) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(); c.setConnectTimeout(15000); c.setReadTimeout(30000); if (from > 0) c.setRequestProperty("Range", "bytes=" + from + "-");
         int r = c.getResponseCode(); if (r != 200 && r != 206) { c.disconnect(); throw new IOException(r == 404 ? "no release found" : "GitHub answers " + r); } return c;
     }
     /** "apk", or "rootfs" in the chosen edition */
     static Release latest(Context x, String what) throws IOException {
-        HttpURLConnection c = open("latest.json", 0); try (InputStream in = c.getInputStream()) { JSONObject o = new JSONObject(new String(in.readAllBytes())).getJSONObject(what); return new Release(what.equals("rootfs") ? o.getJSONObject(Settings.edition(x)) : o); } catch (JSONException e) { throw new IOException("latest.json: " + e.getMessage()); } finally { c.disconnect(); }
+        String base = URL + (x.getPackageName().endsWith(".beta") ? "download/nixbox-beta/" : "latest/download/"); HttpURLConnection c = open(base + "latest.json", 0); try (InputStream in = c.getInputStream()) { JSONObject o = new JSONObject(new String(in.readAllBytes())).getJSONObject(what); return new Release(base, what.equals("rootfs") ? o.getJSONObject(Settings.edition(x)) : o); } catch (JSONException e) { throw new IOException("latest.json: " + e.getMessage()); } finally { c.disconnect(); }
     }
     /** Downloads to this file, going on where a broken download ended, and checks it. */
     void get(File to, IntConsumer percent) throws IOException {
         File part = new File(to.getPath() + "." + sha.substring(0, 12)); File[] old = to.getParentFile().listFiles((d, n) -> n.startsWith(to.getName() + ".") && !n.equals(part.getName())); if (old != null) for (File f : old) f.delete();
         for (int tries = 0; part.length() < size; ) {
             long had = part.length(); HttpURLConnection c = null;
-            try { c = open(file, had); if (c.getResponseCode() == 200) had = 0; long done = had; byte[] b = new byte[1 << 18]; int last = -1;
+            try { c = open(base + file, had); if (c.getResponseCode() == 200) had = 0; long done = had; byte[] b = new byte[1 << 18]; int last = -1;
                 try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(part, had > 0)) { for (int n; (n = in.read(b)) > 0; ) { out.write(b, 0, n); done += n; int p = (int) (done * 100 / size); if (p != last) percent.accept(last = p); } }
                 if (part.length() < size) throw new IOException("the download ended early");
             } catch (IOException e) { if (part.length() > had) tries = 0; if (++tries > 4) throw e; try { Thread.sleep(1500L * tries); } catch (InterruptedException x) { throw e; } } finally { if (c != null) c.disconnect(); }

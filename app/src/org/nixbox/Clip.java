@@ -45,7 +45,7 @@ public class Clip extends ContentProvider {
             if (t.startsWith("image/")) {
                 File to = new File(c.getCacheDir(), "clip"); to.mkdirs(); for (File old : to.listFiles()) old.delete(); String name = System.currentTimeMillis() + "." + t.substring(6);
                 try (FileOutputStream o = new FileOutputStream(new File(to, name))) { o.write(b, n + 1, b.length - n - 1); }
-                d = new ClipData(LABEL, new String[] { t }, new ClipData.Item(Uri.parse("content://org.nixbox.clip/" + name)));
+                d = new ClipData(LABEL, new String[] { t }, new ClipData.Item(Uri.parse("content://" + c.getPackageName() + ".clip/" + name)));
             } else d = ClipData.newPlainText(LABEL, new String(b, n + 1, b.length - n - 1, StandardCharsets.UTF_8));
             main.post(() -> { try { c.getSystemService(ClipboardManager.class).setPrimaryClip(d); } catch (RuntimeException e) { Log.w(Box.TAG, "too much for Android's clipboard", e); } });
         } catch (NoSuchFileException e) { } catch (Exception e) { Log.w(Box.TAG, "clipboard from Linux", e); }
