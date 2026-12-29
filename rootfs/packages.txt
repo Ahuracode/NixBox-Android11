@@ -11,4 +11,4 @@ pacman archlinuxarm-keyring ca-certificates sudo shadow
 # Network: DNS (glibc resolver + busybox nslookup), ssh client and optional sshd, git, curl, wget, ip, ping
 openssh git curl wget iproute2 iputils
 # Small extras for a terminal system
-htop tzdata
+htop tzdata tmux

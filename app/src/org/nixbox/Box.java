@@ -31,6 +31,9 @@ public class Box extends Service {
     private static Thread thread;
     private static boolean update;
     static Context app;
+    private static PowerManager.WakeLock wake; private static android.net.wifi.WifiManager.WifiLock wifi;
+    /** Whether the phone is kept awake for Linux (the menu's "Keep running"): long jobs, sshd and downloads go on with the screen off. */
+    static boolean wakeLocked() { return wake != null && wake.isHeld(); }
 
     static String root(Context c) { return "/data/data/" + c.getPackageName() + "/r"; }
     static String lib(Context c, String n) { return c.getApplicationInfo().nativeLibraryDir + "/lib" + n + ".so"; }
@@ -50,12 +53,17 @@ public class Box extends Service {
     @Override public int onStartCommand(Intent i, int flags, int id) {
         app = getApplicationContext();
         if (i != null && "stop".equals(i.getAction())) { stop(); return START_NOT_STICKY; }
+        if (i != null && ("lock".equals(i.getAction()) || "unlock".equals(i.getAction()))) Extras.prefs(this).edit().putBoolean("wakeLock", "lock".equals(i.getAction())).apply();
+        keepAwake(Extras.wakeLock(this));
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("run", "Linux is running", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, Main.class), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent end = PendingIntent.getService(this, 1, new Intent(this, Box.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
-        Notification n = new Notification.Builder(this, "run").setSmallIcon(R.drawable.icon).setContentTitle("NixBox CLI").setContentText("Linux is running")
-            .setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null, "Shut down", end).build()).build();
+        boolean awake = wakeLocked();
+        PendingIntent toggle = PendingIntent.getService(this, 2, new Intent(this, Box.class).setAction(awake ? "unlock" : "lock"), PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new Notification.Builder(this, "run").setSmallIcon(R.drawable.icon).setContentTitle("NixBox CLI").setContentText(awake ? "Linux is running, the phone is kept awake" : "Linux is running")
+            .setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null, awake ? "Allow sleep" : "Keep awake", toggle).build())
+            .addAction(new Notification.Action.Builder(null, "Shut down", end).build()).build();
         // Android 14 wants a type for every foreground service; Android 11 to 13 take the one in the manifest
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE); else startForeground(1, n);
         synchronized (Box.class) { if (thread == null) { stopping = false; thread = new Thread(this::run, "linux"); thread.start(); } }
@@ -63,8 +71,19 @@ public class Box extends Service {
     }
 
     /** Ends Linux: the sessions, the services (TERM to init), then everything the app's user still runs. */
+    /** A partial wake lock (the CPU runs with the screen off) and a Wi-Fi lock; Samsung's sleeping apps need the battery exemption too. */
+    private void keepAwake(boolean on) {
+        synchronized (Box.class) {
+            if (on && !wakeLocked()) {
+                wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nixbox:linux"); wake.setReferenceCounted(false); wake.acquire();
+                android.net.wifi.WifiManager wm = getApplicationContext().getSystemService(android.net.wifi.WifiManager.class);
+                if (wm != null) { wifi = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "nixbox:linux"); wifi.setReferenceCounted(false); wifi.acquire(); }
+                Log.i(TAG, "kept awake");
+            } else if (!on) { if (wake != null && wake.isHeld()) wake.release(); if (wifi != null && wifi.isHeld()) wifi.release(); wake = null; wifi = null; }
+        }
+    }
     void stop() {
-        stopping = true; for (TerminalSession s : new ArrayList<>(sessions)) s.finishIfRunning();
+        stopping = true; keepAwake(false); for (TerminalSession s : new ArrayList<>(sessions)) s.finishIfRunning();
         Process p = init; init = null; ready = false; if (p != null) p.destroy();
         stopForeground(true); stopSelf();
         new Handler(Looper.getMainLooper()).postDelayed(() -> { killAll(); android.os.Process.killProcess(android.os.Process.myPid()); }, 800);
@@ -114,7 +133,7 @@ public class Box extends Service {
                 Process p = b.start(); init = p;
                 Thread log = new Thread(() -> { try (BufferedReader in = new BufferedReader(new InputStreamReader(p.getInputStream()))) { for (String l; (l = in.readLine()) != null; ) Log.i(TAG, "init: " + l); } catch (IOException ignored) { } }, "init-log"); log.start();
                 for (int i = 0; i < 300 && !new File(r, "run/nixbox/ready").exists() && p.isAlive(); i++) SystemClock.sleep(100);
-                if (p.isAlive() && new File(r, "run/nixbox/ready").exists()) { synchronized (lock) { ready = true; failed = false; status = ""; lock.notifyAll(); } Log.i(TAG, "Linux is ready"); }
+                if (p.isAlive() && new File(r, "run/nixbox/ready").exists()) { Bridge.start(this, r); synchronized (lock) { ready = true; failed = false; status = ""; lock.notifyAll(); } Log.i(TAG, "Linux is ready"); }
                 int code = p.waitFor(); ready = false; init = null;
                 if (stopping) break;
                 Log.w(TAG, "init ended with code " + code);
@@ -147,7 +166,9 @@ public class Box extends Service {
         File f = new File(getFilesDir(), "rootfs.tar.zst"); int[] last = { -1 }; l.get(f, p -> { if (p != last[0] && p % 5 == 0) { last[0] = p; say("Downloading Linux " + l.version + ": " + p + "% of " + Math.round(l.size / 1e6) + " MB"); } }); return f;
     }
     private void replace(String r) throws Exception {
-        File old = new File(r + ".old"); download(); Swap.move(new File(r), old, "cannot put the old system aside");
+        File old = new File(r + ".old"); if (!new File(getFilesDir(), "rootfs.tar.zst").canRead()) download();     // a file the user chose (Install Linux from a file), or the newest release
+        say("Backing up your home folder first"); File saved = Backup.auto(this); Log.i(TAG, saved == null ? "no backup before the update" : "backup before the update: " + saved);
+        Swap.move(new File(r), old, "cannot put the old system aside");
         try {
             unpack(r, true); say("Keeping your files"); for (String s : new String[] { "etc/passwd", "etc/shadow", "etc/group", "etc/gshadow", "etc/hostname", "etc/machine-id", "etc/localtime" }) copy(old, r, s);
             String[] keys = new File(old, "etc/ssh").list((d, n) -> n.startsWith("ssh_host_")); if (keys != null) for (String s : keys) copy(old, r, "etc/ssh/" + s);
@@ -172,7 +193,10 @@ public class Box extends Service {
             if (!await(s -> session.appendLocal("  " + s.replace("\n", "\r\n") + "\r\n"), 15 * 60_000L)) return null;
             session.appendLocal("Starting shell...\r\n\r\n");
             String r = root(c);
-            ProcessBuilder b = new ProcessBuilder(lib(c, "nbpty"), "" + rows, "" + cols, lib(c, "nixbox"), r, "1000", "/home/nixbox", "/bin/bash", "--login");
+            List<String> cmd = new ArrayList<>(Arrays.asList(lib(c, "nbpty"), "" + rows, "" + cols, lib(c, "nixbox"), r, "1000", "/home/nixbox", "/bin/bash", "--login"));
+            // tmux: the session lives on when its tab is closed; a tab with the same number returns to it
+            if (Extras.tmux(c)) cmd.addAll(Arrays.asList("-c", "command -v tmux >/dev/null || { echo 'Installing tmux...'; pkg i tmux; }; command -v tmux >/dev/null && exec tmux new-session -A -s tab" + number + "; exec bash --login"));
+            ProcessBuilder b = new ProcessBuilder(cmd);
             Map<String, String> e = b.environment(); e.clear();
             e.put("HOME", "/home/nixbox"); e.put("USER", "nixbox"); e.put("LOGNAME", "nixbox"); e.put("SHELL", "/bin/bash");
             e.put("TERM", "xterm-256color"); e.put("COLORTERM", "truecolor"); e.put("LANG", "en_US.UTF-8"); e.put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin");

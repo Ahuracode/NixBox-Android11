@@ -1,0 +1,4 @@
+#!/bin/bash
+# share FILE|TEXT: Android's share sheet for a file (or a piece of text)
+[ $# -gt 0 ] || { echo "usage: share FILE|TEXT" >&2; exit 2; }
+exec nixbox-bridge share "$*" "$PWD"

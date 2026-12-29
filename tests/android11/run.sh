@@ -57,6 +57,12 @@ sh_ input text "echo%sTYPED-\$((40+2))%s>~/typed.txt" >/dev/null; sh_ input keye
 [ "$(ras 'cat r/home/nixbox/typed.txt' | tr -d ' ')" = TYPED-42 ] && res PASS "typed command ran in the terminal" || res FAIL "typed command: $(ras 'cat r/home/nixbox/typed.txt')"
 shot typed
 
+# 5b the bridge to Android, from the terminal (the app is on screen, so Android lets it read the clipboard)
+sh_ "input text 'nixbox-bridge%sping>~/ping.txt;echo%sNB-CLIP|clip-copy;clip-paste>~/clip.txt;battery>~/bat.txt'" >/dev/null; sh_ input keyevent 66 >/dev/null; sleep 4
+[ "$(ras 'cat r/home/nixbox/ping.txt')" = pong ] && res PASS "bridge: Linux reaches the app" || res FAIL "bridge ping: $(ras 'cat r/home/nixbox/ping.txt')"
+[ "$(ras 'cat r/home/nixbox/clip.txt')" = NB-CLIP ] && res PASS "bridge: clip-copy and clip-paste through Android's clipboard" || res FAIL "bridge clipboard: $(ras 'cat r/home/nixbox/clip.txt')"
+ras 'cat r/home/nixbox/bat.txt' | grep -q '^percent:' && res PASS "bridge: battery" || res FAIL "bridge battery: $(ras 'cat r/home/nixbox/bat.txt')"
+
 # 6 app restart: the home folder stays
 sh_ am force-stop $PKG; sleep 2; sh_ am start -W -n $ACT >/dev/null
 ready 120 && res PASS "app restart: Linux ready again" || res FAIL "app restart"

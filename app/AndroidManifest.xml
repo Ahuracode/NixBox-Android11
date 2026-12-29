@@ -11,6 +11,9 @@
   <!-- Android 13+ only (asked at run time there); Android 11 shows the notification without it -->
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+  <!-- "Keep running": the CPU and Wi-Fi stay on with the screen off; and the question for an exemption from battery optimization (Samsung) -->
+  <uses-permission android:name="android.permission.WAKE_LOCK"/>
+  <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
   <!-- optional, asked from the menu: ~/Android is the phone's shared storage -->
   <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
   <application android:label="NixBox CLI" android:icon="@drawable/icon" android:theme="@style/Term" android:extractNativeLibs="true" android:allowBackup="false">
@@ -21,5 +24,7 @@
     <service android:name=".Box" android:exported="false" android:foregroundServiceType="specialUse">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Runs a Linux command-line system (shell and its background services) that the user started"/>
     </service>
+    <!-- files of Linux for other apps (open, share, logs): only through addresses NixBox hands out with a read grant -->
+    <provider android:name=".Shared" android:authorities="org.nixbox.cli.a31.files" android:exported="false" android:grantUriPermissions="true"/>
   </application>
 </manifest>

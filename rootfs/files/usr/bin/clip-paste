@@ -1,0 +1,3 @@
+#!/bin/bash
+# clip-paste: prints Android's clipboard (Android lets apps read it only while they are on screen)
+exec nixbox-bridge paste

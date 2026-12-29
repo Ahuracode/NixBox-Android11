@@ -36,6 +36,8 @@ jobs:
       - run: ./core/build.sh
       - name: core tests (pty relay, exec, unpack, shm)
         run: sudo apt-get install -y -qq zstd libc6-dev && tests/core/run-core.sh work/out
+      - name: Linux-side tools (bridge commands, pkg mirror, pkg proxy)
+        run: tests/rootfs/run-tools.sh
       - uses: actions/upload-artifact@v4
         with: { name: native, path: work/out/lib*.so }
 
@@ -105,6 +107,8 @@ jobs:
         run: |
           [ -n "$KS_PASS" ] || unset KS_PASS; [ -n "$KS_ALIAS" ] || unset KS_ALIAS
           ./app/build.sh
+      - name: app logic on the JVM (keys, links, find)
+        run: tests/app/run-jvm.sh "$ANDROID_HOME/platforms/$(ls $ANDROID_HOME/platforms | sort -V | tail -1)/android.jar"
       - name: Android 11 API check
         run: python3 tests/api30-check.py work/build/apk/classes "$ANDROID_HOME/platforms/$(ls $ANDROID_HOME/platforms | sort -V | tail -1)/data/api-versions.xml"
       - name: manifest

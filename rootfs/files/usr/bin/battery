@@ -1,0 +1,3 @@
+#!/bin/bash
+# battery: charge, status, temperature, power saver and whether Android may stop NixBox to save battery
+exec nixbox-bridge battery

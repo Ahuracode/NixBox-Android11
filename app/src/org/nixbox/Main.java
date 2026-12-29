@@ -30,21 +30,28 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
     private static final int BG = 0xff101418, BAR = 0xff1b232b, KEY = 0xff26313b, ON = 0xff12756c, TEXT = 0xffdfe6ec;
     private TerminalView term; private LinearLayout tabs; private int current; private float fontPx;
     private boolean ctrl, alt; private TextView ctrlKey, altKey; private final Handler ui = new Handler(Looper.getMainLooper());
+    /** Whether the screen is shown: Android lets an app read the clipboard and start activities only then (Bridge asks). */
+    static volatile boolean visible;
+    private LinearLayout keys; private List<int[]> found = new ArrayList<>(); private int foundAt = -1; private String findText = "";
+    private static final int PICK_BACKUP = 11, PICK_RESTORE = 12, PICK_ROOTFS = 13;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().setDecorFitsSystemWindows(false); getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
+        Extras.applyTheme(this); com.termux.view.TerminalRenderer.sBidi = Extras.bidi(this);
         setContentView(layout());
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, 1);   // Android 13+: the notification of the service
         SharedPreferences box = getSharedPreferences("box", 0); boolean update = box.getBoolean("update", false); if (update) box.edit().remove("update").apply();
         Box.begin(this, update);
-        if (Box.sessions.isEmpty()) add(); else show(Math.min(getPreferences(0).getInt("current", 0), Box.sessions.size() - 1));
+        // after Android ended the app: as many tabs as there were (their programs could not survive; with tmux they did not either)
+        if (Box.sessions.isEmpty()) { int n = Math.max(1, Math.min(8, getPreferences(0).getInt("tabs", 1))); for (int i = 0; i < n; i++) add(); show(Math.min(getPreferences(0).getInt("current", 0), Box.sessions.size() - 1)); }
+        else show(Math.min(getPreferences(0).getInt("current", 0), Box.sessions.size() - 1));
         installed(getIntent());
     }
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); installed(i); }
-    @Override protected void onResume() { super.onResume(); for (TerminalSession s : Box.sessions) s.updateTerminalSessionClient(this); term.onScreenUpdated(); }
-    @Override protected void onPause() { getPreferences(0).edit().putInt("current", current).putFloat("font", fontPx).apply(); super.onPause(); }
+    @Override protected void onResume() { super.onResume(); visible = true; for (TerminalSession s : Box.sessions) s.updateTerminalSessionClient(this); term.onScreenUpdated(); }
+    @Override protected void onPause() { visible = false; getPreferences(0).edit().putInt("tabs", Box.sessions.size()).putInt("current", current).putFloat("font", fontPx).apply(); super.onPause(); }
 
     // ---- The screen ----
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
@@ -61,26 +68,35 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
         TextView menu = key("⋮", this::menu); menu.setContentDescription("Menu"); LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(dp(44), dp(36)); mp.leftMargin = dp(4); top.addView(menu, mp);
         all.addView(top, new LinearLayout.LayoutParams(-1, -2));
         term = new TerminalView(this, null); term.setTerminalViewClient(this); term.setKeepScreenOn(true);
-        term.setFocusable(true); term.setFocusableInTouchMode(true); term.setBackgroundColor(BG);
+        term.setFocusable(true); term.setFocusableInTouchMode(true); term.setBackgroundColor(Extras.background(this));
         // the text size makes the renderer; the typeface can only be set on one that exists (it crashed at the first start when set before)
-        fontPx = getPreferences(0).getFloat("font", dp(13)); term.setTextSize(Math.round(fontPx)); term.setTypeface(Typeface.MONOSPACE);
+        fontPx = getPreferences(0).getFloat("font", dp(13)); term.setTextSize(Math.round(fontPx)); term.setTypeface(Extras.typeface(this));
         all.addView(term, new LinearLayout.LayoutParams(-1, 0, 1));
         // keys a phone keyboard lacks
-        LinearLayout keys = new LinearLayout(this); keys.setPadding(dp(2), dp(3), dp(2), dp(3)); keys.setBackgroundColor(BAR);
-        String[][] k = { { "ESC", "\u001b" }, { "TAB", "\t" }, { "CTRL", null }, { "ALT", null }, { "-", "-" }, { "/", "/" }, { "|", "|" }, { "←", "\u001b[D" }, { "↓", "\u001b[B" }, { "↑", "\u001b[A" }, { "→", "\u001b[C" } };
-        for (String[] e : k) {
-            TextView t;
-            if (e[0].equals("CTRL")) t = ctrlKey = key(e[0], v -> { ctrl = !ctrl; mark(); });
-            else if (e[0].equals("ALT")) t = altKey = key(e[0], v -> { alt = !alt; mark(); });
-            else { String send = e[1]; t = key(e[0], v -> { TerminalSession s = session(); if (s != null) { if (send.startsWith("\u001b[") && s.getEmulator() != null && s.getEmulator().isCursorKeysApplicationMode()) s.write("\u001bO" + send.substring(2)); else s.write(alt ? "\u001b" + send : send); } alt = false; mark(); }); }
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(40), e[0].length() > 1 && !e[0].matches("[←↓↑→]") ? 1.4f : 1); p.setMargins(dp(2), 0, dp(2), 0); keys.addView(t, p);
-        }
-        all.addView(keys, new LinearLayout.LayoutParams(-1, -2));
+        keys = new LinearLayout(this); keys.setPadding(dp(2), dp(3), dp(2), dp(3)); keys.setBackgroundColor(BAR); fillKeys();
+        HorizontalScrollView ks = new HorizontalScrollView(this); ks.setHorizontalScrollBarEnabled(false); ks.setFillViewport(true); ks.addView(keys, new FrameLayout.LayoutParams(-1, -2));
+        all.addView(ks, new LinearLayout.LayoutParams(-1, -2));
         // Android 11 and later: the layout handles the system bars and the keyboard itself (WindowInsets.Type exists since API 30)
         all.setOnApplyWindowInsetsListener((v, ins) -> { Insets s = ins.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime()); v.setPadding(s.left, s.top, s.right, s.bottom); return WindowInsets.CONSUMED; });
         return all;
     }
-    private void mark() { for (TextView t : new TextView[] { ctrlKey, altKey }) { GradientDrawable d = new GradientDrawable(); d.setColor((t == ctrlKey ? ctrl : alt) ? ON : KEY); d.setCornerRadius(dp(6)); t.setBackground(d); } }
+    /** The row of extra keys, from ~/.config/nixbox/keys (Extras.DEFAULT_KEYS when there is none). */
+    private void fillKeys() {
+        keys.removeAllViews(); ctrlKey = altKey = null; List<String[]> k = Extras.keys(this);
+        for (String[] e : k) {
+            TextView t; String label = e[0], send = e[1], special = e[2];
+            if ("CTRL".equals(special)) t = ctrlKey = key(label, v -> { ctrl = !ctrl; mark(); });
+            else if ("ALT".equals(special)) t = altKey = key(label, v -> { alt = !alt; mark(); });
+            else if ("PASTE".equals(special)) t = key(label, v -> onPasteTextFromClipboard(session()));
+            else if ("COPY".equals(special)) t = key(label, v -> copyScreen());
+            else if ("FIND".equals(special)) t = key(label, v -> find());
+            else t = key(label, v -> { TerminalSession s = session(); if (s != null) { if (send.startsWith("\u001b[") && send.length() == 3 && s.getEmulator() != null && s.getEmulator().isCursorKeysApplicationMode()) s.write("\u001bO" + send.substring(2)); else s.write(alt ? "\u001b" + send : send); } alt = false; mark(); });
+            t.setContentDescription(special != null ? special.toLowerCase(java.util.Locale.ROOT) + " key" : "key " + label);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(k.size() > 12 ? dp(48) : 0, dp(40), label.length() > 1 && !label.matches("[←↓↑→]") ? 1.4f : 1); p.setMargins(dp(2), 0, dp(2), 0); keys.addView(t, p);
+        }
+        if (ctrlKey != null || altKey != null) mark();
+    }
+    private void mark() { for (TextView t : new TextView[] { ctrlKey, altKey }) { if (t == null) continue; GradientDrawable d = new GradientDrawable(); d.setColor((t == ctrlKey ? ctrl : alt) ? ON : KEY); d.setCornerRadius(dp(6)); t.setBackground(d); } }
     private TerminalSession session() { return current < Box.sessions.size() ? Box.sessions.get(current) : null; }
     private void tabs() {
         tabs.removeAllViews();
@@ -108,7 +124,11 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
 
     private void menu(View at) {
         PopupMenu m = new PopupMenu(this, at); Menu u = m.getMenu();
-        u.add(0, 1, 0, "New session"); u.add(0, 2, 0, "Close this session"); u.add(0, 3, 0, "Paste");
+        u.add(0, 1, 0, "New session"); u.add(0, 2, 0, "Close this session"); u.add(0, 3, 0, "Paste"); u.add(0, 9, 0, "Find in output");
+        u.add(0, 10, 0, "Settings"); u.add(0, 11, 0, "Logs");
+        u.add(0, 12, 0, Box.wakeLocked() ? "Keep running: on (tap to turn off)" : "Keep running (wake lock)");
+        if (!getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) u.add(0, 13, 0, "Battery: let NixBox run unrestricted");
+        u.add(0, 14, 0, "Back up home folder"); u.add(0, 15, 0, "Restore home folder"); u.add(0, 16, 0, "Install Linux from a file");
         u.add(0, 4, 0, "Compatibility report"); u.add(0, 5, 0, "Storage used"); u.add(0, 6, 0, "Check for updates");
         if (!Environment.isExternalStorageManager()) u.add(0, 7, 0, "Allow phone storage (~/Android)");
         u.add(0, 8, 0, "Shut down Linux");
@@ -117,8 +137,87 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
             case 4: report(); break; case 5: storage(); break; case 6: updates(); break;
             case 7: try { startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))); } catch (ActivityNotFoundException e) { toast("Not available on this phone"); } break;
             case 8: startService(new Intent(this, Box.class).setAction("stop")); finishAndRemoveTask(); break;
+            case 9: find(); break; case 10: settings(); break; case 11: logs(); break;
+            case 12: startService(new Intent(this, Box.class).setAction(Box.wakeLocked() ? "unlock" : "lock")); break;
+            case 13: unrestricted(); break;
+            case 14: pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zstd").putExtra(Intent.EXTRA_TITLE, "nixbox-home-" + new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(new java.util.Date()) + ".tar.zst"), PICK_BACKUP); break;
+            case 15: pick(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_RESTORE); break;
+            case 16: pick(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_ROOTFS); break;
         } return true; });
         m.show();
+    }
+    private void pick(Intent i, int code) { try { startActivityForResult(i, code); } catch (ActivityNotFoundException e) { toast("This phone has no file picker"); } }
+    @SuppressWarnings("deprecation") @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data); if (result != RESULT_OK || data == null || data.getData() == null) return; Uri u = data.getData();
+        if (code == PICK_BACKUP) Backup.backup(this, u, this::say);
+        else if (code == PICK_RESTORE) new AlertDialog.Builder(this).setTitle("Restore home folder").setMessage("Files from the backup replace the ones of the same name in /home/nixbox; other files stay. Go on?")
+            .setPositiveButton("Restore", (d, w) -> Backup.restore(this, u, this::say)).setNegativeButton("Cancel", null).show();
+        else if (code == PICK_ROOTFS) Backup.installRootfs(this, u, this::say, () -> { startService(new Intent(this, Box.class).setAction("stop")); getSharedPreferences("box", 0).edit().putBoolean("update", true).apply(); toast("Linux shuts down; open the app again to install it."); finishAndRemoveTask(); });
+    }
+    /** Samsung puts apps to sleep and ends them: an exemption from battery optimization keeps Linux running (Android asks the user). */
+    @android.annotation.SuppressLint("BatteryLife") private void unrestricted() {
+        try { startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))); }
+        catch (ActivityNotFoundException e) { try { startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); } catch (ActivityNotFoundException x) { toast("Not available on this phone"); } }
+        say("Also on Samsung: Settings > Battery > Background usage limits: keep NixBox CLI out of \"Sleeping apps\" and \"Deep sleeping apps\".");
+    }
+    // ---- finding text in the output ----
+    private void find() {
+        TerminalSession s = session(); if (s == null || s.getEmulator() == null) return;
+        EditText in = new EditText(this); in.setSingleLine(); in.setText(findText); in.setSelectAllOnFocus(true);
+        AlertDialog d = new AlertDialog.Builder(this).setTitle("Find in output").setView(in)
+            .setPositiveButton("Older", null).setNeutralButton("Newer", null).setNegativeButton("Done", (x, y) -> term.setHighlight(-1, -1, -1)).create();
+        d.setOnShowListener(x -> {
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> step(in.getText().toString(), -1, d));
+            d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> step(in.getText().toString(), 1, d)); });
+        d.show();
+    }
+    private void step(String what, int dir, AlertDialog d) {
+        TerminalSession s = session(); if (s == null || s.getEmulator() == null) return;
+        if (!what.equals(findText) || found.isEmpty()) {
+            findText = what; com.termux.terminal.TerminalBuffer b = s.getEmulator().getScreen(); int first = -b.getActiveTranscriptRows(), cols = s.getEmulator().mColumns; List<String> rows = new ArrayList<>();
+            for (int r = first; r < s.getEmulator().mRows; r++) rows.add(b.getSelectedText(0, r, cols, r, false, false));
+            found = Extras.find(rows, first, what, true); foundAt = found.size();
+        }
+        if (found.isEmpty()) { d.setTitle("Not found"); term.setHighlight(-1, -1, -1); return; }
+        foundAt = Math.max(0, Math.min(found.size() - 1, foundAt + dir)); int[] f = found.get(foundAt);
+        d.setTitle((foundAt + 1) + " of " + found.size()); term.setHighlight(f[0], f[1], f[2]);
+    }
+    private void copyScreen() {
+        TerminalSession s = session(); if (s == null || s.getEmulator() == null) return;
+        onCopyTextToClipboard(s, s.getEmulator().getScreen().getTranscriptTextWithoutJoinedLines()); toast("The output is on the clipboard");
+    }
+    // ---- logs: what the app and Linux wrote, to read here and to share ----
+    private void logs() {
+        say("Collecting the logs…");
+        new Thread(() -> { File f = Logs.collect(this); String text = Extras.read(f); ui.post(() -> {
+            TextView v = new TextView(this); v.setTypeface(Typeface.MONOSPACE); v.setTextSize(11); v.setTextIsSelectable(true); v.setPadding(dp(12), dp(8), dp(12), dp(8));
+            String t = text == null ? "(no logs)" : text; v.setText(t.length() > 200_000 ? "…" + t.substring(t.length() - 200_000) : t);
+            ScrollView sv = new ScrollView(this); sv.addView(v); sv.post(() -> sv.fullScroll(View.FOCUS_DOWN));
+            new AlertDialog.Builder(this).setTitle("Logs").setView(sv)
+                .setPositiveButton("Share", (d, w) -> { try { Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, Shared.uri(this, Box.root(this), f)).putExtra(Intent.EXTRA_SUBJECT, "NixBox CLI logs").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(i, "Share the logs")); } catch (Exception e) { toast("Cannot share: " + e.getMessage()); } })
+                .setNeutralButton("Copy", (d, w) -> onCopyTextToClipboard(session(), v.getText().toString())).setNegativeButton("Close", null).show(); }); }, "logs").start();
+    }
+    // ---- settings ----
+    private void settings() {
+        android.content.SharedPreferences p = Extras.prefs(this);
+        String[] items = { "Colours: " + Extras.THEMES[Extras.theme(this)], "Persian and Arabic text (right to left): " + (Extras.bidi(this) ? "on" : "off"),
+            "Font: " + (p.getBoolean("customFont", false) ? "~/.config/nixbox/font.ttf" : "Android's monospace"), "Sessions in tmux (keep them when a tab closes): " + (Extras.tmux(this) ? "on" : "off"),
+            "Edit the extra keys (~/.config/nixbox/keys)", "Reload keys and font" };
+        new AlertDialog.Builder(this).setTitle("Settings").setItems(items, (d, w) -> { switch (w) {
+            case 0: new AlertDialog.Builder(this).setTitle("Colours").setSingleChoiceItems(Extras.THEMES, Extras.theme(this), (x, t) -> { p.edit().putInt("theme", t).apply(); x.dismiss(); restyle(); }).show(); break;
+            case 1: p.edit().putBoolean("bidi", !Extras.bidi(this)).apply(); com.termux.view.TerminalRenderer.sBidi = Extras.bidi(this); term.invalidate(); break;
+            case 2: if (!p.getBoolean("customFont", false) && !Extras.fontFile(this).canRead()) { say("Put a .ttf or .otf font at ~/.config/nixbox/font.ttf first, e.g.:\n  mkdir -p ~/.config/nixbox && cp Vazirmatn-Code.ttf ~/.config/nixbox/font.ttf\nA monospace font with Persian letters looks best."); break; }
+                p.edit().putBoolean("customFont", !p.getBoolean("customFont", false)).apply(); restyle(); break;
+            case 3: p.edit().putBoolean("tmux", !Extras.tmux(this)).apply(); say("New sessions " + (Extras.tmux(this) ? "run in tmux (installed with pkg i tmux when missing). Closing a tab keeps its session: a new tab with the same number returns to it." : "run bash directly.")); break;
+            case 4: { File k = Extras.keysFile(this); if (!k.exists()) try { Box.write(k, Extras.DEFAULT_KEYS); } catch (java.io.IOException e) { toast(e.getMessage()); }
+                TerminalSession s = session(); if (s != null) s.write("nano ~/.config/nixbox/keys\r"); break; }
+            case 5: restyle(); break;
+        } }).show();
+    }
+    private void restyle() {
+        Extras.applyTheme(this); for (TerminalSession s : Box.sessions) if (s.getEmulator() != null) s.getEmulator().mColors.reset();
+        term.setBackgroundColor(Extras.background(this)); term.setTypeface(Extras.typeface(this)); fillKeys(); term.invalidate();
     }
     private void say(String s) { TerminalSession t = session(); if (t != null) t.appendLocal("\r\n\u001b[36m" + s.replace("\n", "\r\n") + "\u001b[0m\r\n"); else toast(s); }
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
@@ -161,13 +260,33 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
 
     // ---- TerminalViewClient ----
     @Override public float onScale(float scale) { if (scale < 0.9f || scale > 1.1f) { fontPx = Math.max(dp(7), Math.min(dp(32), fontPx * scale)); term.setTextSize(Math.round(fontPx)); return 1.0f; } return scale; }
-    @Override public void onSingleTapUp(MotionEvent e) { keyboard(true); }
+    /** A tap on a link opens it in the phone's browser; elsewhere a tap brings the keyboard. */
+    @Override public void onSingleTapUp(MotionEvent e) {
+        TerminalSession s = session(); String url = null;
+        if (s != null && s.getEmulator() != null) { int[] cr = term.getColumnAndRow(e, true); int cols = s.getEmulator().mColumns;
+            try { url = Extras.urlAt(s.getEmulator().getScreen().getSelectedText(0, cr[1], cols, cr[1], false, false), cr[0]); } catch (RuntimeException x) { url = null; } }
+        if (url != null) { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); return; } catch (ActivityNotFoundException x) { toast("No app opens " + url); } }
+        keyboard(true);
+    }
     @Override public boolean shouldBackButtonBeMappedToEscape() { return false; }
     @Override public boolean shouldEnforceCharBasedInput() { return true; }
     @Override public boolean shouldUseCtrlSpaceWorkaround() { return false; }
     @Override public boolean isTerminalViewSelected() { return true; }
     @Override public void copyModeChanged(boolean copyMode) { }
+    /** Keys of a hardware (Bluetooth, USB) keyboard: Ctrl+Shift+V/C paste and copy, Ctrl+Shift+T/W new and close tab, Ctrl+Tab next tab, Ctrl+= and Ctrl+- the font. */
+    private boolean shortcut(int keyCode, KeyEvent e) {
+        if (e == null || !e.isCtrlPressed()) return false; boolean shift = e.isShiftPressed();
+        if (shift && keyCode == KeyEvent.KEYCODE_V) { onPasteTextFromClipboard(session()); return true; }
+        if (shift && keyCode == KeyEvent.KEYCODE_C) { copyScreen(); return true; }
+        if (shift && keyCode == KeyEvent.KEYCODE_T) { add(); return true; }
+        if (shift && keyCode == KeyEvent.KEYCODE_W) { close(current); return true; }
+        if (shift && keyCode == KeyEvent.KEYCODE_F) { find(); return true; }
+        if (keyCode == KeyEvent.KEYCODE_TAB && Box.sessions.size() > 1) { show((current + (shift ? Box.sessions.size() - 1 : 1)) % Box.sessions.size()); return true; }
+        if (!shift && (keyCode == KeyEvent.KEYCODE_EQUALS || keyCode == KeyEvent.KEYCODE_PLUS || keyCode == KeyEvent.KEYCODE_MINUS)) { onScale(keyCode == KeyEvent.KEYCODE_MINUS ? 0.85f : 1.15f); return true; }
+        return false;
+    }
     @Override public boolean onKeyDown(int keyCode, KeyEvent e, TerminalSession session) {
+        if (shortcut(keyCode, e)) return true;
         if (keyCode == KeyEvent.KEYCODE_ENTER && session != null && !session.isRunning()) { int i = Box.sessions.indexOf(session); if (i >= 0) close(i); return true; }
         return false;
     }

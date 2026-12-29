@@ -1,0 +1,21 @@
+#!/bin/bash
+# nixbox-bridge [--stdin] COMMAND [ARG...]: asks the NixBox app (Android) to do something; prints its answer. --stdin: what comes in is the
+# first argument (no size limit of the command line, which is 128 KB for one argument). Used by clip-copy, clip-paste,
+# open, share, notify and battery. Talks to the app over 127.0.0.1 with the secret the app writes at each start; needs nothing but bash.
+f=${NIXBOX_BRIDGE_FILE:-/var/lib/nixbox/bridge}
+read -r port secret 2>/dev/null < "$f" || { echo "nixbox-bridge: the NixBox app is not running (no $f)" >&2; exit 3; }
+in=0; [ "${1:-}" = --stdin ] && { in=1; shift; }
+cmd=${1:?usage: nixbox-bridge [--stdin] COMMAND [ARG...]}; shift
+line="$secret $cmd"
+if [ $in = 1 ]; then b=$(base64 -w0); line+=" ${b:--}"; fi
+for a in "$@"; do if [ -n "$a" ]; then line+=" $(printf "%s" "$a" | base64 -w0)"; else line+=" -"; fi; done
+{ exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null || { echo "nixbox-bridge: cannot reach the NixBox app (port $port)" >&2; exit 3; }
+printf '%s\n' "$line" >&3
+IFS= read -r -t 30 answer <&3 || { echo "nixbox-bridge: no answer from the app" >&2; exit 4; }
+exec 3>&-
+case $answer in
+OK) ;;
+"OK "*) printf '%s' "${answer#OK }" | base64 -d ;;
+"ERR "*) echo "$cmd: ${answer#ERR }" >&2; exit 1 ;;
+*) echo "nixbox-bridge: bad answer" >&2; exit 4 ;;
+esac

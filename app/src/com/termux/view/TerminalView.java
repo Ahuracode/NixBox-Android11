@@ -952,6 +952,14 @@ public final class TerminalView extends View {
         return Math.round((cy - mTopRow) * mRenderer.mFontLineSpacing);
     }
 
+    /** NixBox: marks a found piece of text (row in the emulator's terms, columns x1..x2) and scrolls it into view; row -1 clears it. */
+    public void setHighlight(int row, int x1, int x2) {
+        if (row < 0 && x1 < 0) { mDefaultSelectors = new int[]{-1, -1, -1, -1}; invalidate(); return; }
+        mDefaultSelectors = new int[]{row, row, x1, x2};
+        if (mEmulator != null && (row < mTopRow || row >= mTopRow + mEmulator.mRows)) mTopRow = Math.min(0, Math.max(-mEmulator.getScreen().getActiveTranscriptRows(), row - mEmulator.mRows / 2));
+        invalidate();
+    }
+
     public int getTopRow() {
         return mTopRow;
     }

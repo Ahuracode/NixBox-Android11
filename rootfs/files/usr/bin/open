@@ -1,0 +1,4 @@
+#!/bin/bash
+# open URL|FILE...: opens it with an app of the phone (the browser for a link, a viewer for a file). Also xdg-open.
+[ $# -gt 0 ] || { echo "usage: ${0##*/} URL|FILE..." >&2; exit 2; }
+rc=0; for x in "$@"; do r=$(nixbox-bridge open "$x" "$PWD") || rc=$?; [ -z "$r" ] || echo "$r"; done; exit $rc

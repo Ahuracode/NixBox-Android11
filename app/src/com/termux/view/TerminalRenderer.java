@@ -33,6 +33,31 @@ public final class TerminalRenderer {
 
     private final float[] asciiMeasures = new float[127];
 
+    /** NixBox: Persian and Arabic text (right to left, joined letters) is drawn by Android's text layout, span by span. */
+    public static volatile boolean sBidi = true;
+    private static boolean strongRtl(int cp) {
+        byte d = Character.getDirectionality(cp);
+        return d == Character.DIRECTIONALITY_RIGHT_TO_LEFT || d == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC;
+    }
+    private static boolean strongLtr(int cp) { return Character.getDirectionality(cp) == Character.DIRECTIONALITY_LEFT_TO_RIGHT; }
+    /** Marks the columns of each right-to-left span of a line: from a right-to-left letter to the last one before a left-to-right letter. */
+    private static boolean rtlSpans(char[] line, int used, int columns, boolean[] rtl, int[] charAt) {
+        boolean any = false; int col = 0, i = 0, spanStart = -1, lastRtl = -1;
+        for (; col < columns; ) {
+            charAt[col] = i; rtl[col] = false;
+            int cp = 32, n = 1, w = 1;
+            if (i < used) { char c = line[i]; n = Character.isHighSurrogate(c) && i + 1 < used ? 2 : 1; cp = n == 2 ? Character.toCodePoint(c, line[i + 1]) : c; w = Math.max(1, WcWidth.width(cp)); }
+            if (strongRtl(cp)) { if (spanStart < 0) spanStart = col; lastRtl = col + w; any = true; }
+            else if (strongLtr(cp) && spanStart >= 0) { for (int k = spanStart; k < lastRtl; k++) rtl[k] = true; spanStart = -1; }
+            for (int k = 1; k < w && col + k < columns; k++) { charAt[col + k] = i; rtl[col + k] = false; }
+            col += w; i += n; while (i < used && WcWidth.width(line, i) <= 0) i += Character.isHighSurrogate(line[i]) ? 2 : 1;
+        }
+        if (spanStart >= 0) for (int k = spanStart; k < lastRtl && k < columns; k++) rtl[k] = true;
+        charAt[Math.min(col, columns)] = i;
+        return any;
+    }
+    private boolean[] mRtl = new boolean[0]; private int[] mCharAt = new int[0];
+
     public TerminalRenderer(int textSize, Typeface typeface) {
         mTextSize = textSize;
         mTypeface = typeface;
@@ -83,6 +108,9 @@ public final class TerminalRenderer {
             TerminalRow lineObject = screen.allocateFullLineIfNecessary(screen.externalToInternalRow(row));
             final char[] line = lineObject.mText;
             final int charsUsedInLine = lineObject.getSpaceUsed();
+            if (mRtl.length < columns + 1) { mRtl = new boolean[columns + 1]; mCharAt = new int[columns + 1]; }
+            final boolean bidiRow = sBidi && rtlSpans(line, charsUsedInLine, columns, mRtl, mCharAt);
+            boolean lastRunRtl = false;
 
             long lastRunStyle = 0;
             boolean lastRunInsideCursor = false;
@@ -102,6 +130,7 @@ public final class TerminalRenderer {
                 final boolean insideCursor = (cursorX == column || (codePointWcWidth == 2 && cursorX == column + 1));
                 final boolean insideSelection = column >= selx1 && column <= selx2;
                 final long style = lineObject.getStyle(column);
+                final boolean inRtl = bidiRow && mRtl[column];
 
                 // Check if the measured text width for this code point is not the same as that expected by wcwidth().
                 // This could happen for some fonts which are not truly monospace, or for more exotic characters such as
@@ -111,7 +140,7 @@ public final class TerminalRenderer {
                     currentCharIndex, charsForCodePoint);
                 final boolean fontWidthMismatch = Math.abs(measuredCodePointWidth / mFontWidth - codePointWcWidth) > 0.01;
 
-                if (style != lastRunStyle || insideCursor != lastRunInsideCursor || insideSelection != lastRunInsideSelection || fontWidthMismatch || lastRunFontWidthMismatch) {
+                if (style != lastRunStyle || insideCursor != lastRunInsideCursor || insideSelection != lastRunInsideSelection || fontWidthMismatch || lastRunFontWidthMismatch || inRtl != lastRunRtl) {
                     if (column == 0) {
                         // Skip first column as there is nothing to draw, just record the current style.
                     } else {
@@ -124,7 +153,7 @@ public final class TerminalRenderer {
                         }
                         drawTextRun(canvas, line, palette, heightOffset, lastRunStartColumn, columnWidthSinceLastRun,
                             lastRunStartIndex, charsSinceLastRun, measuredWidthForRun,
-                            cursorColor, cursorShape, lastRunStyle, reverseVideo || invertCursorTextColor || lastRunInsideSelection);
+                            cursorColor, cursorShape, lastRunStyle, reverseVideo || invertCursorTextColor || lastRunInsideSelection, lastRunRtl);
                     }
                     measuredWidthForRun = 0.f;
                     lastRunStyle = style;
@@ -133,6 +162,7 @@ public final class TerminalRenderer {
                     lastRunStartColumn = column;
                     lastRunStartIndex = currentCharIndex;
                     lastRunFontWidthMismatch = fontWidthMismatch;
+                    lastRunRtl = inRtl;
                 }
                 measuredWidthForRun += measuredCodePointWidth;
                 column += codePointWcWidth;
@@ -152,13 +182,33 @@ public final class TerminalRenderer {
                 invertCursorTextColor = true;
             }
             drawTextRun(canvas, line, palette, heightOffset, lastRunStartColumn, columnWidthSinceLastRun, lastRunStartIndex, charsSinceLastRun,
-                measuredWidthForRun, cursorColor, cursorShape, lastRunStyle, reverseVideo || invertCursorTextColor || lastRunInsideSelection);
+                measuredWidthForRun, cursorColor, cursorShape, lastRunStyle, reverseVideo || invertCursorTextColor || lastRunInsideSelection, lastRunRtl);
+            if (bidiRow) drawRtlSpans(canvas, lineObject, line, palette, heightOffset, columns, reverseVideo);
+        }
+    }
+
+    /** The text of each right-to-left span, laid out by Android (bidi order, joined letters) and fitted to the span's columns. */
+    private void drawRtlSpans(Canvas canvas, TerminalRow row, char[] line, int[] palette, float y, int columns, boolean reverseVideo) {
+        for (int c = 0; c < columns; ) {
+            if (!mRtl[c]) { c++; continue; }
+            int end = c; while (end < columns && mRtl[end]) end++;
+            int from = mCharAt[c], to = mCharAt[end]; if (to <= from) { c = end; continue; }
+            long st = row.getStyle(c); int fore = TextStyle.decodeForeColor(st), effect = TextStyle.decodeEffect(st);
+            boolean bold = (effect & (TextStyle.CHARACTER_ATTRIBUTE_BOLD | TextStyle.CHARACTER_ATTRIBUTE_BLINK)) != 0;
+            if ((fore & 0xff000000) != 0xff000000) { if (bold && fore >= 0 && fore < 8) fore += 8; fore = palette[fore]; }
+            if (reverseVideo ^ (effect & TextStyle.CHARACTER_ATTRIBUTE_INVERSE) != 0) { int b = TextStyle.decodeBackColor(st); fore = (b & 0xff000000) != 0xff000000 ? palette[b] : b; }
+            String text = new String(line, from, to - from);
+            float want = (end - c) * mFontWidth, has = mTextPaint.measureText(text), left = c * mFontWidth;
+            mTextPaint.setFakeBoldText(bold); mTextPaint.setUnderlineText(false); mTextPaint.setTextSkewX(0); mTextPaint.setStrikeThruText(false); mTextPaint.setColor(fore);
+            canvas.save(); canvas.clipRect(left, y - mFontLineSpacing, left + want, y + mFontLineSpacing);
+            if (has > 0) { float sx = Math.min(1.25f, want / has); float x = left + (want - has * sx) / 2; canvas.scale(sx, 1, x, 0); canvas.drawText(text, x, y - mFontLineSpacingAndAscent, mTextPaint); }
+            canvas.restore(); c = end;
         }
     }
 
     private void drawTextRun(Canvas canvas, char[] text, int[] palette, float y, int startColumn, int runWidthColumns,
                              int startCharIndex, int runWidthChars, float mes, int cursor, int cursorStyle,
-                             long textStyle, boolean reverseVideo) {
+                             long textStyle, boolean reverseVideo, boolean noText) {
         int foreColor = TextStyle.decodeForeColor(textStyle);
         final int effect = TextStyle.decodeEffect(textStyle);
         int backColor = TextStyle.decodeBackColor(textStyle);
@@ -213,7 +263,7 @@ public final class TerminalRenderer {
             canvas.drawRect(left, y - cursorHeight, right, y, mTextPaint);
         }
 
-        if ((effect & TextStyle.CHARACTER_ATTRIBUTE_INVISIBLE) == 0) {
+        if ((effect & TextStyle.CHARACTER_ATTRIBUTE_INVISIBLE) == 0 && !noText) {
             if (dim) {
                 int red = (0xFF & (foreColor >> 16));
                 int green = (0xFF & (foreColor >> 8));

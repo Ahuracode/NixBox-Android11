@@ -1,0 +1,4 @@
+#!/bin/bash
+# notify TITLE [TEXT] [ID]: a notification on the phone; the same ID replaces the last one (long jobs: make && notify Done "make finished")
+[ $# -gt 0 ] || { echo "usage: notify TITLE [TEXT] [ID]" >&2; exit 2; }
+exec nixbox-bridge notify "$1" "${2:-}" "${3:-0}"

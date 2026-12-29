@@ -8,6 +8,8 @@ pkg f TEXT       find packages
 pkg rm NAME...   remove
 pkg ls           list what you installed
 pkg up           upgrade what you installed
+pkg mirror       find the fastest Arch Linux ARM mirrors from here and use them (pkg mirror list: show, pkg mirror reset: default)
+pkg proxy URL    use a proxy for pkg, curl, wget and git (http://host:port or socks5h://host:port); pkg proxy off; pkg proxy: show
 U
 }
 prepare() {
@@ -39,5 +41,33 @@ rm|remove) prepare; for p; do mine | grep -qx -- "$p" || { echo "pkg: $p is not 
     while o=$(comm -12 <(pac -Qqdt | sort) <(mine | sort)) && [ -n "$o" ]; do pac -R --noconfirm $o || break; done; lists; exit $r;;
 ls|list) prepare; mine;;
 up|upgrade) prepare; pac -Sy; m=$(mine); [ -z "$m" ] || pac -S --needed --noconfirm $m; lists;;
+mirror) ML=${PKG_MIRRORLIST:-/etc/pacman.d/mirrorlist}
+    case ${1:-} in
+    list) grep -E '^\s*Server' "$ML";;
+    reset) [ -e "$ML.nixbox-default" ] && cp "$ML.nixbox-default" "$ML" && echo "pkg: default mirrors again";;
+    *) [ -e "$ML.nixbox-default" ] || cp "$ML" "$ML.nixbox-default"
+       # every mirror the list knows: the time for a small file (core.db), at most 6 s each, 6 at a time
+       mapfile -t all < <(sed -nE 's/^\s*#?\s*Server\s*=\s*(\S+).*/\1/p' "$ML.nixbox-default" | awk '!seen[$0]++')
+       [ ${#all[@]} -gt 0 ] || { echo "pkg: no mirrors in $ML" >&2; exit 1; }
+       echo "Timing ${#all[@]} mirrors (core.db from each, at most 6 s)..."
+       t=$(mktemp); for m in "${all[@]}"; do
+           ( u=${m//\$arch/aarch64}; u=${u//\$repo/core}/core.db
+             s=$(curl -s -o /dev/null -m 6 -w '%{http_code} %{time_total}' "$u") && set -- $s && [ "$1" = 200 ] && echo "$2 $m" >> "$t" ) &
+           while [ "$(jobs -rp | wc -l)" -ge 6 ]; do wait -n; done
+       done; wait
+       [ -s "$t" ] || { rm -f "$t"; echo "pkg: no mirror answered; is the network up? (pkg proxy URL for a proxy)" >&2; exit 1; }
+       { echo "# chosen by pkg mirror, $(date -u +%F): the fastest from this phone first"; sort -n "$t" | head -5 | while read -r s m; do echo "Server = $m"; done
+         echo; sed -E 's/^(\s*Server)/#\1/' "$ML.nixbox-default"; } > "$ML.new" && mv "$ML.new" "$ML"
+       sort -n "$t" | head -5 | while read -r s m; do printf '  %5.2f s  %s\n' "$s" "$m"; done; rm -f "$t"
+       rm -f "$DB"/sync/*.db 2>/dev/null; echo "pkg: these are used now";;
+    esac;;
+proxy) P=${PKG_PROXY_FILE:-/etc/profile.d/proxy.sh}
+    case ${1:-} in
+    "") if [ -e "$P" ]; then sed -n 's/^export http_proxy=//p' "$P"; else echo "no proxy"; fi;;
+    off|none) rm -f "$P"; git config --global --unset http.proxy 2>/dev/null; echo "pkg: no proxy (open a new session, or: unset http_proxy https_proxy all_proxy)";;
+    *) [[ $1 =~ ^(https?|socks5h?|socks4a?)://([A-Za-z0-9._~%!$\&\'()*+,\;=-]+(:[^@/[:space:]]*)?@)?([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?/?$ ]] || { echo "pkg: a proxy is http://host:port or socks5h://host:port" >&2; exit 2; }
+       printf '# set by pkg proxy\nexport http_proxy=%q https_proxy=%q all_proxy=%q HTTP_PROXY=%q HTTPS_PROXY=%q ALL_PROXY=%q no_proxy=localhost,127.0.0.1\n' "$1" "$1" "$1" "$1" "$1" "$1" > "$P"
+       git config --global http.proxy "$1"; echo "pkg: proxy $1 (pacman, curl, wget and git use it; open a new session for this one)";;
+    esac;;
 *) usage;;
 esac

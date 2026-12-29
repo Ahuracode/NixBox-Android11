@@ -1,0 +1,3 @@
+#!/bin/bash
+# clip-copy [TEXT]: puts TEXT, or what comes in (echo hi | clip-copy), on Android's clipboard
+if [ $# -gt 0 ]; then printf '%s' "$*" | nixbox-bridge --stdin copy; else nixbox-bridge --stdin copy; fi
