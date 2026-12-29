@@ -1,135 +1,185 @@
 package org.nixbox;
+
 import android.app.*;
 import android.content.*;
-import android.content.pm.*;
-import android.media.*;
+import android.content.pm.ServiceInfo;
 import android.net.*;
 import android.os.*;
-import android.app.Service;
 import java.lang.Process;
 import android.system.Os;
 import android.util.Log;
+import com.termux.terminal.TerminalSession;
 import java.io.*;
 import java.net.InetAddress;
 import java.nio.file.*;
+import java.util.*;
+import java.util.function.Consumer;
 
-/** Keeps the Linux system running: unpacks it once, starts it, and gives it the phone's sound, microphone and DNS. */
+/**
+ * Keeps Linux running in a foreground service: unpacks it once (downloading it from the GitHub releases of NixBox-CLI-A31),
+ * starts its init (/usr/lib/nixbox/init, which runs the nbsv services), restarts the init when it is killed, keeps the DNS
+ * servers in /etc/resolv.conf, and holds the terminal sessions while the activity comes and goes.
+ */
 public class Box extends Service {
     static final String TAG = "nixbox";
-    static volatile String status = ""; static volatile Runnable onStatus; static volatile Process linux;
+    /** The terminal sessions; touched on the main thread only. */
+    static final List<TerminalSession> sessions = new ArrayList<>();
+    static volatile String status = "";
+    private static final Object lock = new Object();
+    private static volatile boolean ready, failed, stopping;
+    private static volatile Process init;
+    private static Thread thread;
+    private static boolean update;
+    static Context app;
+
     static String root(Context c) { return "/data/data/" + c.getPackageName() + "/r"; }
-    static void say(String s) { status = s; Log.i(TAG, s); Runnable r = onStatus; if (r != null) new Handler(Looper.getMainLooper()).post(r); }
-    private String lib(String n) { return getApplicationInfo().nativeLibraryDir + "/lib" + n + ".so"; }
+    static String lib(Context c, String n) { return c.getApplicationInfo().nativeLibraryDir + "/lib" + n + ".so"; }
+    static void say(String s) { synchronized (lock) { status = s; lock.notifyAll(); } Log.i(TAG, s); }
+    /** Whether Linux is installed. */
+    static boolean installed(Context c) { return new File(root(c), ".complete").exists() || new File(root(c) + ".old/.complete").exists(); }
+    static String version(Context c) { String v = Device.read(root(c) + "/usr/lib/nixbox/version"); return v.isEmpty() ? "?" : v; }
+    static boolean running() { return ready && init != null; }
+
+    static void begin(Context c, boolean wantUpdate) {
+        app = c.getApplicationContext(); update = wantUpdate;
+        Intent i = new Intent(c, Box.class);
+        if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
+    }
 
     @Override public IBinder onBind(Intent i) { return null; }
     @Override public int onStartCommand(Intent i, int flags, int id) {
+        app = getApplicationContext();
         if (i != null && "stop".equals(i.getAction())) { stop(); return START_NOT_STICKY; }
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel("run", "Linux is running", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, Main.class), PendingIntent.FLAG_IMMUTABLE);
-        PendingIntent set = PendingIntent.getActivity(this, 3, new Intent(this, Main.class).putExtra("settings", true), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent end = PendingIntent.getService(this, 1, new Intent(this, Box.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
-        Notification n = new Notification.Builder(this, "run").setSmallIcon(R.drawable.icon).setContentTitle("NixBox").setContentText("Linux is running").setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null, "Settings", set).build()).addAction(new Notification.Action.Builder(null, "Shut down", end).build()).build();
-        int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
-        if (checkSelfPermission("android.permission.RECORD_AUDIO") == PackageManager.PERMISSION_GRANTED) type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-        if (checkSelfPermission("android.permission.CAMERA") == PackageManager.PERMISSION_GRANTED) type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
-        try { startForeground(1, n, type); } catch (RuntimeException e) { startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE); }
-        if (thread == null) { update = i != null && i.getBooleanExtra("update", false); thread = new Thread(this::run, "linux"); thread.start(); }
+        Notification n = new Notification.Builder(this, "run").setSmallIcon(R.drawable.icon).setContentTitle("NixBox CLI").setContentText("Linux is running")
+            .setContentIntent(open).setOngoing(true).addAction(new Notification.Action.Builder(null, "Shut down", end).build()).build();
+        // Android 14 wants a type for every foreground service; Android 11 to 13 take the one in the manifest
+        if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE); else startForeground(1, n);
+        synchronized (Box.class) { if (thread == null) { stopping = false; thread = new Thread(this::run, "linux"); thread.start(); } }
         return START_NOT_STICKY;
     }
-    private static Thread thread; private boolean update;
-    /** Whether Linux is installed. */
-    static boolean ready(Context c) { return new File(root(c), ".complete").exists() || new File(root(c) + ".old/.complete").exists(); }
-    static String version(Context c) { String v = Phone.read(root(c) + "/usr/lib/nixbox/version"); return v.isEmpty() ? "before 0.2" : v; }
-    private void stop() { Process p = linux; linux = null; if (p != null) p.destroy(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); new Handler(Looper.getMainLooper()).postDelayed(() -> { killAll(); android.os.Process.killProcess(android.os.Process.myPid()); }, 300); }
+
+    /** Ends Linux: the sessions, the services (TERM to init), then everything the app's user still runs. */
+    void stop() {
+        stopping = true; for (TerminalSession s : new ArrayList<>(sessions)) s.finishIfRunning();
+        Process p = init; init = null; ready = false; if (p != null) p.destroy();
+        stopForeground(true); stopSelf();
+        new Handler(Looper.getMainLooper()).postDelayed(() -> { killAll(); android.os.Process.killProcess(android.os.Process.myPid()); }, 800);
+    }
     /** Everything Linux started runs as this app; end all of it but ourselves, and look again: a program can start another one meanwhile. */
-    private static void killAll() {
+    static void killAll() {
         int me = android.os.Process.myPid(); for (int i = 0; i < 40; i++) {
             File[] all = new File("/proc").listFiles(); if (all == null) return; int left = 0;
-            for (File f : all) try { int pid = Integer.parseInt(f.getName()); if (pid != me && Os.stat(f.getPath()).st_uid == android.os.Process.myUid() && !Phone.read(f + "/stat").matches("(?s).*\\) [ZX] .*")) { left++; Os.kill(pid, 9); } } catch (Exception e) { }
+            for (File f : all) try { int pid = Integer.parseInt(f.getName()); if (pid != me && Os.stat(f.getPath()).st_uid == android.os.Process.myUid() && !Device.read(f + "/stat").matches("(?s).*\\) [ZX] .*")) { left++; Os.kill(pid, 9); } } catch (Exception e) { }
             if (left == 0) return; SystemClock.sleep(25); }
         Log.w(TAG, "some programs of Linux do not end");
     }
 
+    /**
+     * Waits until Linux is ready, printing each new status line through out. False when it could not start (the reason was printed).
+     * Called on a session's starter thread.
+     */
+    static boolean await(Consumer<String> out, long timeoutMs) {
+        long end = SystemClock.uptimeMillis() + timeoutMs; String shown = null;
+        synchronized (lock) {
+            while (!ready && !failed) {
+                if (!status.equals(shown)) { shown = status; if (!shown.isEmpty()) out.accept(shown); }
+                long left = end - SystemClock.uptimeMillis(); if (left <= 0) { out.accept("Linux did not become ready in " + timeoutMs / 1000 + " s"); return false; }
+                try { lock.wait(Math.min(left, 500)); } catch (InterruptedException e) { return false; }
+            }
+            if (failed && !status.equals(shown)) out.accept(status);
+        }
+        return ready;
+    }
+
     private void run() {
+        String r = root(this);
         try {
-            String r = root(this); killAll();
+            killAll();
+            long need = installed(this) ? 0 : 900_000_000L;
+            List<String> checks = Device.checks(this, need); write(new File(getFilesDir(), "compat.txt"), String.join("\n", checks) + "\n");
+            for (String c : checks) Log.i(TAG, "check: " + c);
+            if (Device.failed(checks)) { StringBuilder s = new StringBuilder("This phone cannot run NixBox CLI:"); for (String c : checks) if (c.startsWith("FAIL")) s.append("\r\n  ").append(c); failed = true; say(s.toString()); return; }
             Swap.settle(new File(r)); if (update && new File(r, ".complete").exists()) replace(r); else if (!new File(r, ".complete").exists()) unpack(r);
-            dns(r); say("Starting Linux");
-            for (String d : new String[] { "run/nixbox", "var/log/nixbox" }) new File(r, d).mkdirs();
-            for (String f : new String[] { "speaker", "mic-wanted" }) { File p = new File(r + "/run/nixbox/" + f); if (!p.exists()) Os.mkfifo(p.getPath(), 0600); }
-            for (String f : new String[] { "video0", "video1" }) new File(r + "/dev/" + f).createNewFile();
-            chip(r); Phone.batteryFiles(this, r); String gpu = Phone.gpu(this); if (gpu.equals("virgl")) virgl(r);
-            if (!Native.listen(r + "/run/nixbox/display")) throw new IOException("cannot listen for the desktop");
-            Clip.start(getApplicationContext(), r);
-            new Thread(() -> speaker(r), "speaker").start(); new Thread(() -> mic(r), "mic").start(); new Thread(() -> { for (;;) { SystemClock.sleep(10000); Phone.batteryFiles(this, r); } }, "battery").start(); new Thread(new Cameras(this, r), "cameras").start();
-            ProcessBuilder b = new ProcessBuilder(lib("nixbox"), r, "0", "/", "/usr/lib/nixbox/init"); b.redirectErrorStream(true); b.environment().clear();
-            b.environment().put("NIXBOX_DPI", "" + Settings.dpi(this)); b.environment().put("NIXBOX_GPU", gpu); if (new File(r, "debug").exists()) b.environment().put("NIXBOX_DEBUG", "1");
-            Process p = b.start(); linux = p; say("");
-            try (BufferedReader in = new BufferedReader(new InputStreamReader(p.getInputStream()))) { for (String l; (l = in.readLine()) != null;) Log.i(TAG, l); }
-            int code = p.waitFor(); if (linux == p) say("Linux ended with code " + code);
-        } catch (Exception e) { Log.e(TAG, "start", e); say("Could not start: " + e.getMessage()); }
-        thread = null;
+            dns(r); stand_ins(r);
+            for (int tries = 0; !stopping; tries++) {
+                long began = SystemClock.uptimeMillis(); new File(r, "run/nixbox/ready").delete(); new File(r, "run/nixbox").mkdirs(); new File(r, "var/log/nixbox").mkdirs();
+                ProcessBuilder b = new ProcessBuilder(lib(this, "nixbox"), r, "0", "/", "/usr/lib/nixbox/init"); b.redirectErrorStream(true);
+                Map<String, String> e = b.environment(); e.clear(); e.put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin"); e.put("TZ", TimeZone.getDefault().getID());
+                if (new File(r, "debug").exists()) e.put("NIXBOX_DEBUG", "1");
+                say(tries == 0 ? "" : "Restarting Linux (its init ended)...");
+                Process p = b.start(); init = p;
+                Thread log = new Thread(() -> { try (BufferedReader in = new BufferedReader(new InputStreamReader(p.getInputStream()))) { for (String l; (l = in.readLine()) != null; ) Log.i(TAG, "init: " + l); } catch (IOException ignored) { } }, "init-log"); log.start();
+                for (int i = 0; i < 300 && !new File(r, "run/nixbox/ready").exists() && p.isAlive(); i++) SystemClock.sleep(100);
+                if (p.isAlive() && new File(r, "run/nixbox/ready").exists()) { synchronized (lock) { ready = true; failed = false; status = ""; lock.notifyAll(); } Log.i(TAG, "Linux is ready"); }
+                int code = p.waitFor(); ready = false; init = null;
+                if (stopping) break;
+                Log.w(TAG, "init ended with code " + code);
+                if (SystemClock.uptimeMillis() - began < 10000 && tries >= 2) { failed = true; say("Linux ended three times within seconds (code " + code + "). See " + r + "/var/log/nixbox/init.log"); break; }
+            }
+        } catch (Exception e) { Log.e(TAG, "start", e); failed = true; say("Could not start Linux: " + e.getMessage()); }
+        synchronized (Box.class) { thread = null; }
     }
-    /** The names of the chip and of the phone, where Linux programs look for them; Android hides the real files. */
-    private static void chip(String r) throws IOException {
-        String[][] all = { { "sys/devices/soc0/family", Phone.maker() }, { "sys/devices/soc0/machine", android.os.Build.SOC_MODEL }, { "proc/device-tree/model", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL } };
-        for (String[] f : all) if (!f[1].equals(android.os.Build.UNKNOWN)) { File p = new File(r + "/usr/lib/nixbox/" + f[0]); p.getParentFile().mkdirs(); Files.write(p.toPath(), (f[1] + "\n").getBytes()); }
+
+    /** What Android hides from apps, where Linux programs look for it: the name of the phone (device tree model). */
+    private static void stand_ins(String r) throws IOException {
+        write(new File(r + "/usr/lib/nixbox/proc/device-tree/model"), Build.MANUFACTURER + " " + Build.MODEL + "\n");
     }
+    static void write(File f, String s) throws IOException { File d = f.getParentFile(); if (d != null) d.mkdirs(); try (FileOutputStream o = new FileOutputStream(f)) { o.write(s.getBytes("UTF-8")); } }
+
     private void unpack(String r) throws Exception { unpack(r, false); }
     private void unpack(String r, boolean keep) throws Exception {
         say("Unpacking Linux"); File f = new File(getFilesDir(), "rootfs.tar.zst"); if (!f.canRead()) f = new File(getExternalFilesDir(null), "rootfs.tar.zst"); long total; InputStream in;
         if (f.canRead()) { in = new FileInputStream(f); total = f.length(); }
         else { InputStream a; long n0; try { android.content.res.AssetFileDescriptor d = getAssets().openFd("rootfs.tar.zst"); n0 = d.getLength(); a = d.createInputStream(); } catch (FileNotFoundException e) { f = download(); n0 = f.length(); a = new FileInputStream(f); } total = n0; in = a; }
-        new File(r).mkdirs(); Process p = new ProcessBuilder(lib("unpack"), "-", r).redirectErrorStream(true).start(); byte[] buf = new byte[1 << 20]; long done = 0; int n, last = -1;
-        try (OutputStream out = p.getOutputStream()) { while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); done += n; int c = (int) (done * 100 / total); if (c != last) say("Unpacking Linux: " + (last = c) + "%"); } } catch (IOException e) { Log.e(TAG, "unpack", e); }
-        in.close(); String err = new String(p.getInputStream().readAllBytes()); int code = p.waitFor(); if (code != 0) throw new IOException("unpacking Linux failed with code " + code + (err.isBlank() ? "" : "\n" + err.trim()));
+        new File(r).mkdirs(); Process p = new ProcessBuilder(lib(this, "unpack"), "-", r).redirectErrorStream(true).start(); byte[] buf = new byte[1 << 20]; long done = 0; int n, last = -1;
+        try (OutputStream out = p.getOutputStream()) { while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); done += n; int c = (int) (done * 100 / total); if (c != last && c % 5 == 0) say("Unpacking Linux: " + (last = c) + "%"); } } catch (IOException e) { Log.e(TAG, "unpack", e); }
+        in.close(); String err = new String(Device.readAll(p.getInputStream())); int code = p.waitFor(); if (code != 0) throw new IOException("unpacking Linux failed with code " + code + (err.trim().isEmpty() ? "" : "\n" + err.trim()));
         new File(getFilesDir(), "rootfs.tar.zst").delete(); if (!keep) new File(r, ".complete").createNewFile();
     }
-    /** The latest Linux from GitHub, into the app's own files. */
+    /** The newest Linux of NixBox-CLI-A31 on GitHub, into the app's own files. */
     private File download() throws IOException {
-        say("Looking for Linux on GitHub"); Release l = Release.latest(this, "rootfs"); long free = getFilesDir().getUsableSpace(); if (free < l.size * 5 + 900_000_000L) throw new IOException("Linux needs " + (l.size * 5 / 1000_000 + 900) + " MB of free storage, and " + free / 1000_000 + " MB are free");
-        File f = new File(getFilesDir(), "rootfs.tar.zst"); l.get(f, p -> say("Downloading Linux: " + p + "% of " + Math.round(l.size / 1e6) + " MB")); return f;
+        say("Looking for Linux on GitHub (Ahuracode/NixBox-CLI-A31)"); Release l = Release.latest(this, "rootfs"); long free = getFilesDir().getUsableSpace(), need = l.size * 7 + 200_000_000L;
+        if (free < need) throw new IOException("Linux needs " + need / 1000_000 + " MB of free storage, and " + free / 1000_000 + " MB are free");
+        File f = new File(getFilesDir(), "rootfs.tar.zst"); int[] last = { -1 }; l.get(f, p -> { if (p != last[0] && p % 5 == 0) { last[0] = p; say("Downloading Linux " + l.version + ": " + p + "% of " + Math.round(l.size / 1e6) + " MB"); } }); return f;
     }
     private void replace(String r) throws Exception {
         File old = new File(r + ".old"); download(); Swap.move(new File(r), old, "cannot put the old system aside");
         try {
             unpack(r, true); say("Keeping your files"); for (String s : new String[] { "etc/passwd", "etc/shadow", "etc/group", "etc/gshadow", "etc/hostname", "etc/machine-id", "etc/localtime" }) copy(old, r, s);
             String[] keys = new File(old, "etc/ssh").list((d, n) -> n.startsWith("ssh_host_")); if (keys != null) for (String s : keys) copy(old, r, "etc/ssh/" + s);
+            File[] en = new File(old, "etc/nixbox/sv").listFiles(); if (en != null) for (File d : en) if (new File(d, "enabled").exists() && new File(r, "etc/nixbox/sv/" + d.getName()).isDirectory()) new File(r, "etc/nixbox/sv/" + d.getName() + "/enabled").createNewFile();
             killAll(); Swap.home(old, new File(r), m -> Log.w(TAG, m)); new File(r, ".complete").createNewFile();
         } catch (Exception e) { Log.e(TAG, "replace", e); killAll(); Swap.settle(new File(r)); throw e; }
         Swap.settle(new File(r));
     }
     private static void copy(File from, String to, String name) throws IOException { Path a = new File(from, name).toPath(), b = Paths.get(to, name); if (Files.exists(a, LinkOption.NOFOLLOW_LINKS)) Files.copy(a, b, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS); }
-    /** Android's OpenGL for Linux, on phones whose GPU Linux cannot drive itself. */
-    private void virgl(String r) { new Thread(() -> { try { for (int i = 0; i < 5; i++) { File s = new File(r + "/run/nixbox/gpu"); s.delete(); Process p = new ProcessBuilder(lib("virgl"), s.getPath()).redirectErrorStream(true).start();
-        try (BufferedReader in = new BufferedReader(new InputStreamReader(p.getInputStream()))) { for (String l; (l = in.readLine()) != null;) Log.i(TAG, "gpu: " + l); } Log.w(TAG, "the GPU program ended with " + p.waitFor()); SystemClock.sleep(1000); } } catch (IOException | InterruptedException e) { Log.w(TAG, "gpu", e); } }, "gpu").start(); }
     private void dns(String r) {
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
         cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() { @Override public void onLinkPropertiesChanged(Network n, LinkProperties p) {
             StringBuilder s = new StringBuilder(); for (InetAddress a : p.getDnsServers()) if (!a.isLinkLocalAddress()) s.append("nameserver ").append(a.getHostAddress()).append('\n');
-            if (s.length() == 0) s.append("nameserver 1.1.1.1\n"); try { Files.write(Paths.get(r, "etc/resolv.conf"), s.toString().getBytes()); } catch (IOException e) { Log.w(TAG, "dns", e); } } });
+            if (s.length() == 0) s.append("nameserver 1.1.1.1\nnameserver 8.8.8.8\n"); try { Files.write(Paths.get(r, "etc/resolv.conf"), s.toString().getBytes()); } catch (IOException e) { Log.w(TAG, "dns", e); } } });
     }
-    /** A pipe holds 64 KB, a third of a second of sound, which would all be delay: 8 KB is 43 ms. */
-    private static void small(FileDescriptor f) { try { Os.fcntlInt(f, 1031 /* F_SETPIPE_SZ */, 8192); } catch (Exception e) { Log.w(TAG, "pipe", e); } }
-    private void speaker(String r) {
-        int rate = 48000, min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
-        AudioTrack t = new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()).setAudioFormat(new AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(min * 2).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build();
-        byte[] b = new byte[3840]; long quiet = 0; boolean playing = false; android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
-        // read-write, so that the pipe never ends when PulseAudio restarts
-        try (RandomAccessFile f = new RandomAccessFile(r + "/run/nixbox/speaker", "rw")) { small(f.getFD()); for (;;) {
-            f.readFully(b); boolean silent = true; for (byte x : b) if (x != 0) { silent = false; break; }
-            quiet = silent ? quiet + b.length : 0; if (quiet > rate * 4 * 2L) { if (playing) { t.pause(); t.flush(); playing = false; } continue; }
-            if (!playing) { t.play(); playing = true; } t.write(b, 0, b.length); } } catch (IOException e) { Log.w(TAG, "speaker", e); }
-    }
-    private volatile boolean micOn;
-    /** The microphone is on only while a Linux program records. */
-    private void mic(String r) {
-        try (RandomAccessFile f = new RandomAccessFile(r + "/run/nixbox/mic-wanted", "rw")) { for (int c; (c = f.read()) >= 0;) {
-            if (c == '0') micOn = false; else if (c == '1' && !micOn) { micOn = true; new Thread(() -> record(r), "record").start(); } } } catch (IOException e) { Log.w(TAG, "mic", e); }
-    }
-    @android.annotation.SuppressLint("MissingPermission") private void record(String r) {
-        int rate = 48000, size = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT) * 2; byte[] b = new byte[1920]; AudioRecord a = null;
-        try (FileOutputStream f = new FileOutputStream(r + "/run/nixbox/mic")) { small(f.getFD()); a = new AudioRecord(MediaRecorder.AudioSource.MIC, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, size); a.startRecording(); while (micOn) { int n = a.read(b, 0, b.length); if (n > 0) f.write(b, 0, n); } } catch (Exception e) { Log.w(TAG, "record", e); } finally { if (a != null) a.release(); micOn = false; }
+
+    /** Starts a login shell as the user nixbox on a new pseudo terminal, after the banner and once Linux is ready. */
+    static TerminalSession.Starter shell(Context c, int number) {
+        return (session, rows, cols) -> {
+            session.appendLocal(Device.banner());
+            session.appendLocal("Initializing Linux...\r\n");
+            if (!await(s -> session.appendLocal("  " + s.replace("\n", "\r\n") + "\r\n"), 15 * 60_000L)) return null;
+            session.appendLocal("Starting shell...\r\n\r\n");
+            String r = root(c);
+            ProcessBuilder b = new ProcessBuilder(lib(c, "nbpty"), "" + rows, "" + cols, lib(c, "nixbox"), r, "1000", "/home/nixbox", "/bin/bash", "--login");
+            Map<String, String> e = b.environment(); e.clear();
+            e.put("HOME", "/home/nixbox"); e.put("USER", "nixbox"); e.put("LOGNAME", "nixbox"); e.put("SHELL", "/bin/bash");
+            e.put("TERM", "xterm-256color"); e.put("COLORTERM", "truecolor"); e.put("LANG", "en_US.UTF-8"); e.put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/bin");
+            e.put("TZ", TimeZone.getDefault().getID()); e.put("NIXBOX_SESSION", "" + number);
+            if (new File(r, "debug").exists()) e.put("NIXBOX_DEBUG", "1");
+            b.redirectErrorStream(true);
+            return b.start();
+        };
     }
 }

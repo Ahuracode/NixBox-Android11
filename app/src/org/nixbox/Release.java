@@ -8,18 +8,34 @@ import java.security.*;
 import java.util.function.IntConsumer;
 import org.json.*;
 
-/** The latest release on GitHub, or for NixBox Beta the one named nixbox-beta: latest.json names the app and the two editions of Linux, their versions, sizes and checksums. */
+/**
+ * The newest release of NixBox CLI (Galaxy A31 edition) on GitHub, prereleases included: its latest.json names the app and the CLI
+ * root file system, their versions, sizes and checksums. Never the releases of upstream NixBox: their desktop Linux does not fit this app.
+ */
 final class Release {
-    private static final String URL = "https://github.com/ecooxai/nixbox/releases/";
+    static final String REPO = "Ahuracode/NixBox-CLI-A31";
+    private static final String URL = "https://github.com/" + REPO + "/releases/";
     final String base, version, file, sha; final int code; final long size;
     private Release(String from, JSONObject o) throws JSONException { base = from; version = o.getString("version"); file = o.getString("file"); sha = o.getString("sha256"); size = o.getLong("size"); code = o.optInt("code"); if (!file.matches("[A-Za-z0-9._-]+")) throw new JSONException("file name"); }
     private static HttpURLConnection open(String url, long from) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(); c.setConnectTimeout(15000); c.setReadTimeout(30000); if (from > 0) c.setRequestProperty("Range", "bytes=" + from + "-");
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(); c.setConnectTimeout(15000); c.setRequestProperty("User-Agent", "NixBox-CLI-A31"); c.setReadTimeout(30000); if (from > 0) c.setRequestProperty("Range", "bytes=" + from + "-");
         int r = c.getResponseCode(); if (r != 200 && r != 206) { c.disconnect(); throw new IOException(r == 404 ? "no release found" : "GitHub answers " + r); } return c;
     }
-    /** "apk", or "rootfs" in the chosen edition */
+    /** The download folder of the newest release that has a latest.json; GitHub's "latest" leaves prereleases out, so the API is asked. */
+    private static String newest() throws IOException {
+        HttpURLConnection c = open("https://api.github.com/repos/" + REPO + "/releases?per_page=10", 0);
+        try (InputStream in = c.getInputStream()) {
+            JSONArray all = new JSONArray(new String(Device.readAll(in), "UTF-8"));
+            for (int i = 0; i < all.length(); i++) { JSONObject r = all.getJSONObject(i); if (r.optBoolean("draft")) continue; JSONArray a = r.optJSONArray("assets"); if (a == null) continue;
+                for (int k = 0; k < a.length(); k++) if ("latest.json".equals(a.getJSONObject(k).optString("name"))) return URL + "download/" + r.getString("tag_name") + "/"; }
+        } catch (JSONException e) { throw new IOException("GitHub's list of releases: " + e.getMessage()); } finally { c.disconnect(); }
+        return URL + "latest/download/";
+    }
+    /** "apk", or "rootfs" (the CLI edition) */
     static Release latest(Context x, String what) throws IOException {
-        String base = URL + (!x.getPackageName().equals("org.nixbox") ? "download/nixbox-beta/" : "latest/download/"); HttpURLConnection c = open(base + "latest.json", 0); try (InputStream in = c.getInputStream()) { JSONObject o = new JSONObject(new String(in.readAllBytes())).getJSONObject(what); return new Release(base, what.equals("rootfs") ? o.getJSONObject(Settings.edition(x)) : o); } catch (JSONException e) { throw new IOException("latest.json: " + e.getMessage()); } finally { c.disconnect(); }
+        String base = newest(); HttpURLConnection c = open(base + "latest.json", 0);
+        try (InputStream in = c.getInputStream()) { JSONObject o = new JSONObject(new String(Device.readAll(in), "UTF-8")).getJSONObject(what); return new Release(base, what.equals("rootfs") ? o.getJSONObject("cli") : o); }
+        catch (JSONException e) { throw new IOException("latest.json: " + e.getMessage()); } finally { c.disconnect(); }
     }
     /** Downloads to this file, going on where a broken download ended, and checks it. */
     void get(File to, IntConsumer percent) throws IOException {
@@ -43,6 +59,6 @@ final class Release {
         PackageInstaller i = c.getPackageManager().getPackageInstaller(); PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL); p.setAppPackageName(c.getPackageName());
         int id = i.createSession(p); try (PackageInstaller.Session s = i.openSession(id)) {
             try (InputStream in = new FileInputStream(apk); OutputStream out = s.openWrite("app", 0, apk.length())) { byte[] b = new byte[1 << 18]; for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n); s.fsync(out); }
-            s.commit(PendingIntent.getActivity(c, 2, new Intent(c, Start.class).setAction("installed"), PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT).getIntentSender()); }
+            s.commit(PendingIntent.getActivity(c, 2, new Intent(c, Main.class).setAction("installed"), PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT).getIntentSender()); }
     }
 }
