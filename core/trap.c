@@ -176,7 +176,7 @@ long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags, u
         fd = SC(__NR_openat, d, host, O_RDONLY | O_CLOEXEC);
         if (fd == -ENOENT && behind(over, host)) fd = SC(__NR_openat, AT_FDCWD, over, O_RDONLY | O_CLOEXEC);
         if (fd < 0) { r = fd; goto fail; }
-        r = SC(__NR_fstat, fd, &st); long n = SC(__NR_pread64, fd, head, sizeof head - 1, 0);
+        r = SC(__NR_fstat, fd, &st); if (r) { SC(__NR_close, fd); goto fail; } long n = SC(__NR_pread64, fd, head, sizeof head - 1, 0);
         r = -EACCES; if ((st.st_mode & S_IFMT) != S_IFREG || !(st.st_mode & 0111)) { SC(__NR_close, fd); goto fail; }
         if (n > 4 && head[0] == '#' && head[1] == '!' && script < 3) {
             SC(__NR_close, fd); head[n] = 0; char *p = head + 2, *q, *z = interp;

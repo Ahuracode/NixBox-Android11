@@ -7,6 +7,8 @@
 #   4 unpack   a pax record whose length runs past its header (written past the header's end)
 #   5 unpack   root + name longer than the path buffer (written past it)
 #   6 shm      shmat with the attachment table full must be refused and leave nothing mapped (it stayed mapped, shmdt could not find it)
+#   7 pty      the app closes a session whose job is stopped (^Z), or that ignores SIGHUP: the relay must end (it waited forever)
+#   8 sysusers a sysusers.d line with $(...) in it must stay text (sysusers ran it through eval)
 set -uo pipefail
 OUT=$(cd "${1:?usage: run-core.sh OUT}" && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -81,5 +83,16 @@ mkdir -p "$T/shmroot/dev/shm"
 if $CC -O2 -static "$T/shm.c" -o "$T/shmroot/shm" 2>"$T/e"; then
     got=$(timeout 30 "$OUT/libnixbox.so" "$T/shmroot" "$(id -u)" / /shm 2>&1) && ok "6 shm: full table refused, nothing left mapped ($got)" || bad "6 shm" "$got"
 else bad "6 shm" "no static libc: $(head -c 200 "$T/e")"; fi
+
+# 7 pty: a stopped job and a job that ignores SIGHUP, then the app closes the session
+s=$(date +%s); printf '\032' | timeout 20 "$OUT/libnbpty.so" 24 80 /bin/sh -c 'sleep 1; cat > /dev/null' > /dev/null; a=$?
+printf 'x\n' | timeout 20 "$OUT/libnbpty.so" 24 80 /bin/sh -c 'trap "" HUP; exec sleep 100' > /dev/null; b=$?; e=$(( $(date +%s) - s ))
+[ $a != 124 ] && [ $b != 124 ] && [ $e -lt 15 ] && ok "7 pty: closed session ends (stopped: $a, HUP ignored: $b, ${e}s)" || bad "7 pty" "stopped $a, ignoring HUP $b, ${e}s"
+
+# 8 sysusers (rootfs/files/usr/lib/nixbox/sysusers)
+S=$(dirname "$0")/../../rootfs/files/usr/lib/nixbox/sysusers; R=$T/su; mkdir -p "$R/etc" "$R/usr/lib/sysusers.d"
+printf 'g grp 777\nu pwn - "x $(touch %s/PWNED) y" /home/pwn\n' "$T" > "$R/usr/lib/sysusers.d/x.conf"
+bash "$S" "$R" 2>/dev/null
+[ ! -e "$T/PWNED" ] && grep -q '^pwn:x:[0-9]*:[0-9]*:x $(touch' "$R/etc/passwd" && grep -q '^grp:x:777:' "$R/etc/group" && ok "8 sysusers: \$(...) stays text, users and groups made" || bad "8 sysusers" "$( [ -e "$T/PWNED" ] && echo ran the command; cat "$R/etc/passwd" 2>/dev/null | head -3)"
 
 echo "core: $pass passed, $fail failed"; [ $fail = 0 ]

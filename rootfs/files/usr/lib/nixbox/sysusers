@@ -19,7 +19,8 @@ add_group() { local n=$1 id=$2; has_group "$n" && return; { [ "$id" = - ] || cut
 set -f
 while IFS= read -r l; do
     l=${l%%#*}; [[ $l =~ [^[:space:]] ]] || continue
-    eval "f=($l)" 2>/dev/null || continue      # fields, with "quoted text" kept together
+    # fields, with "quoted text" kept together; xargs splits as the shell would but runs nothing ($(...) or `...` in a line stays text)
+    mapfile -t f < <(xargs -n 1 printf '%s\n' <<< "$l" 2>/dev/null) && [ ${#f[@]} -gt 0 ] || continue
     t=${f[0]} n=${f[1]} id=${f[2]:--} gecos=${f[3]:--} home=${f[4]:--} shell=${f[5]:--}
     case $t in
     g) add_group "$n" "$id";;

@@ -23,5 +23,5 @@ make busy; (for i in {1..300}; do mkdir -p "$r/home/nixbox/.cache" 2>/dev/null |
 make early; $J settle "$r"; end "cut off before the home folder: the old one is back" old
 make moved; $J home "$r"; $J settle "$r"; end "cut off after the move" new
 make copied x; $J nosettle "$r"; $J settle "$r"; end "cut off after the copy" new
-make gone; chmod -R u+rwx "$o/home"; chmod u+w "$o"; rm -rf "$o/home" "$r/home"; $J settle "$r" 2>/dev/null && { echo "FAIL lost home"; bad=1; } || { [ -e "$o/v" ] && echo "PASS no home folder anywhere: nothing deleted"; }
+make gone; chmod -R u+rwx "$o/home"; chmod u+w "$o"; rm -rf "${o:?}/home" "${r:?}/home"; $J settle "$r" 2>/dev/null && { echo "FAIL lost home"; bad=1; } || { [ -e "$o/v" ] && echo "PASS no home folder anywhere: nothing deleted"; }
 exit $bad

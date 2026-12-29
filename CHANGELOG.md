@@ -2,6 +2,34 @@
 
 Fork of [ecooxai/nixbox](https://github.com/ecooxai/nixbox) at 8bc044d (beta 0.2.4), with the author's permission (see NOTICE).
 
+## 0.1.2-cli-a31 — 2026-12-29 (prerelease)
+
+Three debugging passes over the whole project, each with other tools.
+
+### Pass 1: static analysis of the C code (clang static analyzer, cppcheck)
+- loader.c: the ELF program headers were used without checking that pread got them all; a short read now ends with "bad ELF program headers".
+- trap.c `do_exec`: the result of fstat was overwritten unread; a failed fstat now fails the exec instead of judging a garbage mode.
+- unpack.c: fstat of the archive and of a hard link's source unchecked (garbage size and mode on failure); checked now.
+- sysv.c: shm ids came from an unchecked getrandom (garbage on failure); there is a fallback now.
+- loader.c, unpack.c: messages read a byte past their limit before checking it (`b[i] && i < n`, now `i < n && b[i]`).
+- Most other reports were false positives: the analyzers do not know that the inline `svc` system calls fill their buffers.
+
+### Pass 2: scripts (shellcheck, pyflakes)
+- **rootfs sysusers: command injection.** Each sysusers.d line went through `eval`, so `$(...)` or backticks in a line ran as a
+  command, at every start, also from files in ~/.local/pkg. Lines are split with xargs now, which keeps quotes and runs nothing.
+- tests/swap.sh: `rm -rf "$o/home"` guarded against empty variables (`${o:?}`).
+- Python tests: no findings. Remaining shellcheck notes are style (word splitting of file lists without spaces).
+
+### Pass 3: running it (fuzzing, valgrind, strace)
+- **pty relay never ended for a stopped job.** After ^Z the app closing the session sent only SIGHUP, which a stopped process does
+  not get until it runs again: the relay waited forever (found by fuzzing the relay with random input and size frames, confirmed with
+  strace). It now sends SIGCONT after SIGHUP, and 3 s later goes on to SIGKILL when the program still runs.
+- unpack: 1,700 mutated archives (bytes changed, cut, inserted; ustar, GNU and pax), no crash and no hang. valgrind (memcheck) on
+  unpack, the pty relay and the loader: no errors.
+
+### Tests
+- tests/core/run-core.sh: 9 checks, new ones for the stopped job and for sysusers.
+
 ## 0.1.1-cli-a31 — 2026-12-29 (prerelease)
 
 ### Fixed

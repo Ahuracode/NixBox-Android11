@@ -8,7 +8,7 @@ static struct { u64 at, size; int id; } maps[MAPS];
 enum { OTHERS = 0010, DOOMED = 0100, MADE = 64 }; static int made[MADE], made_n;
 static int is_mine(int id) { for (int i = 0; i < MADE; i++) if (made[i] == id) return 1; return 0; }
 static char *name(char *b, const char *kind, u64 id) { return putnum(put(put(put(b, S.root), "/dev/shm/.sysv-"), kind), id); }
-static long new_id(void) { u32 v; SC(__NR_getrandom, &v, 4, 0); return v & 0x3fffffff; }
+static long new_id(void) { u32 v = 0; if (SC(__NR_getrandom, &v, 4, 0) != 4) { struct __kernel_timespec t; SC(__NR_clock_gettime, 1, &t); v = t.tv_nsec ^ t.tv_sec << 20 ^ SC(__NR_getpid) << 8; } return v & 0x3fffffff; }
 long sysv(int nr, const long *a) {
     char p[300], q[300]; long fd, r; struct stat st;
     switch (nr) {

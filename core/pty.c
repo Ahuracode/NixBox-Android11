@@ -85,7 +85,7 @@ __attribute__((noreturn)) void start(u64 *sp) {
     }
     // relay
     static char buf[16384]; u8 frame[5]; int have = -1;     // have >= 0: inside a size frame
-    int in_open = 1;
+    int in_open = 1, closed = 0;     // closed: quarter seconds since the app closed the session
     for (;;) {
         struct pollfd p[2] = { { 0, POLLIN, 0 }, { (int)m, POLLIN, 0 } };
         struct __kernel_timespec to = { 0, 250000000 };
@@ -93,7 +93,7 @@ __attribute__((noreturn)) void start(u64 *sp) {
         if (r < 0 && r != -EINTR) break;
         if (in_open && (p[0].revents & (POLLIN | POLLHUP | POLLERR))) {
             long k = SC(__NR_read, 0, buf, sizeof buf);
-            if (k <= 0) { in_open = 0; SC(__NR_kill, -pid, SIGHUP); }      // the app closed the session
+            if (k <= 0) { in_open = 0; SC(__NR_kill, -pid, SIGHUP); SC(__NR_kill, -pid, SIGCONT); }      // the app closed the session; a stopped job (^Z) gets SIGHUP only once it runs again
             else {
                 long o = 0, start_ = 0;
                 for (long i = 0; i < k; i++) {
@@ -111,6 +111,7 @@ __attribute__((noreturn)) void start(u64 *sp) {
             if (k != -EINTR && k != -EAGAIN) break;          // EIO: nothing has the terminal open any more
         } else if (p[1].revents & (POLLHUP | POLLERR)) break;
         reap();
+        if (!in_open && !done && !r && ++closed > 12) break;      // 3 s after SIGHUP the program still runs: on to SIGKILL below
         if (done) {      // the shell ended: what it wrote last is still to be read, then end even if a background program keeps the terminal
             long k; while ((k = SC(__NR_read, m, buf, sizeof buf)) > 0) if (write_all(1, buf, k)) break;
             break;

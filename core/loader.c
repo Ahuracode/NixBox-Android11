@@ -13,7 +13,7 @@ size_t strlen(const char *s) { const char *p = s; while (*p) p++; return p - s; 
 
 void logline(const char *a, const char *b, long v) {
     char m[600], *p = put(m, "nixbox: "); p = put(p, a);
-    if (b) { *p++ = ' '; for (int i = 0; b[i] && i < 400; i++) *p++ = b[i]; *p++ = ' '; }
+    if (b) { *p++ = ' '; for (int i = 0; i < 400 && b[i]; i++) *p++ = b[i]; *p++ = ' '; }
     if (v < 0) { *p++ = '-'; v = -v; } p = putnum(p, v); *p++ = '\n';
     SC(__NR_write, 2, m, p - m);
 }
@@ -29,7 +29,7 @@ static void map_elf(const char *host, struct image *im) {
     if (fd < 0) { logline("cannot open", host, fd); die("exec", fd); }
     struct elf64_hdr h; struct elf64_phdr ph[64];
     if (SC(__NR_pread64, fd, &h, sizeof h, 0) != sizeof h || h.e_phnum > 64) die("bad ELF header", 0);
-    SC(__NR_pread64, fd, ph, h.e_phnum * sizeof *ph, h.e_phoff);
+    if (SC(__NR_pread64, fd, ph, h.e_phnum * sizeof *ph, h.e_phoff) != (long)(h.e_phnum * sizeof *ph)) die("bad ELF program headers", 0);
     u64 lo = ~0ul, hi = 0, align = PG; im->interp[0] = 0;
     for (int i = 0; i < h.e_phnum; i++) {
         if (ph[i].p_type == PT_INTERP && ph[i].p_filesz < sizeof im->interp) {

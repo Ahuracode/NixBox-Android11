@@ -15,7 +15,7 @@ static void zfree(void *o, void *p) {}
 static u8 in[IN], out[OUT]; static size_t pos, have; static int src; static u64 done, total; static long shown = -1; static int ended;
 static ZSTD_DStream *z; static ZSTD_inBuffer ib = { in, 0, 0 }; static const char *root;
 static void fail(const char *a, const char *b, long e) {
-    char m[1600], *p = put(m, "unpack: "); p = put(p, a); *p++ = ' '; for (int i = 0; b[i] && i < 1000; i++) *p++ = b[i];
+    char m[1600], *p = put(m, "unpack: "); p = put(p, a); *p++ = ' '; for (int i = 0; i < 1000 && b[i]; i++) *p++ = b[i];
     p = put(p, " error "); p = putnum(p, e < 0 ? -e : e); *p++ = '\n'; SC(__NR_write, 2, m, p - m); SC(__NR_exit_group, 1); __builtin_unreachable();
 }
 static int fill(void) {      // the next part of the tar stream; 0 at its end
@@ -40,12 +40,12 @@ static void copy(const char *from, const char *dst, u32 mode) {
     long a = SC(__NR_openat, AT_FDCWD, from, O_RDONLY), b, n; if (a < 0) fail("hard link to", from, a);
     if ((b = SC(__NR_openat, AT_FDCWD, dst, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0) fail("creating", dst, b);
     static char buf[1 << 16]; while ((n = SC(__NR_read, a, buf, sizeof buf)) > 0) if (SC(__NR_write, b, buf, n) != n) fail("writing", dst, 28);
-    struct stat st; SC(__NR_fstat, a, &st); SC(__NR_fchmod, b, st.st_mode & 07777); SC(__NR_close, a); SC(__NR_close, b);
+    struct stat st; if (!SC(__NR_fstat, a, &st)) SC(__NR_fchmod, b, st.st_mode & 07777); SC(__NR_close, a); SC(__NR_close, b);
 }
 void start_c(long *sp) {
     if (sp[0] != 3) fail("usage:", "unpack ARCHIVE ROOT", 0);
     src = streq((char *)sp[2], "-") ? 0 : SC(__NR_openat, AT_FDCWD, sp[2], O_RDONLY); if (src < 0) fail("opening", (char *)sp[2], src);
-    struct stat st; SC(__NR_fstat, src, &st); total = st.st_size ? st.st_size : 1; root = (char *)sp[3]; SC(__NR_mkdirat, AT_FDCWD, root, 0755);
+    struct stat st; long sr = SC(__NR_fstat, src, &st); if (sr) fail("reading", (char *)sp[2], sr); total = st.st_size ? st.st_size : 1; root = (char *)sp[3]; SC(__NR_mkdirat, AT_FDCWD, root, 0755);
     z = ZSTD_createDStream_advanced((ZSTD_customMem){ zalloc, zfree, 0 }); if (!z) fail("out of", "memory", 0);
     char h[512]; int longname = 0, longlink = 0;
     while (take(h, 512) && h[0]) {
