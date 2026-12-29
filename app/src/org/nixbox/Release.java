@@ -19,7 +19,7 @@ final class Release {
     }
     /** "apk", or "rootfs" in the chosen edition */
     static Release latest(Context x, String what) throws IOException {
-        String base = URL + (x.getPackageName().endsWith(".beta") ? "download/nixbox-beta/" : "latest/download/"); HttpURLConnection c = open(base + "latest.json", 0); try (InputStream in = c.getInputStream()) { JSONObject o = new JSONObject(new String(in.readAllBytes())).getJSONObject(what); return new Release(base, what.equals("rootfs") ? o.getJSONObject(Settings.edition(x)) : o); } catch (JSONException e) { throw new IOException("latest.json: " + e.getMessage()); } finally { c.disconnect(); }
+        String base = URL + (!x.getPackageName().equals("org.nixbox") ? "download/nixbox-beta/" : "latest/download/"); HttpURLConnection c = open(base + "latest.json", 0); try (InputStream in = c.getInputStream()) { JSONObject o = new JSONObject(new String(in.readAllBytes())).getJSONObject(what); return new Release(base, what.equals("rootfs") ? o.getJSONObject(Settings.edition(x)) : o); } catch (JSONException e) { throw new IOException("latest.json: " + e.getMessage()); } finally { c.disconnect(); }
     }
     /** Downloads to this file, going on where a broken download ended, and checks it. */
     void get(File to, IntConsumer percent) throws IOException {

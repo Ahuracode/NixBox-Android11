@@ -8,7 +8,7 @@ inside the process, so there is no layer in between that costs speed.
 
 ## Download and install
 
-1. Open the **[release page](https://github.com/ecooxai/nixbox/releases)** and download the newest APK, the one at the top (now `NixBox-beta.apk`, 0.2.3).
+1. Open the **[release page](https://github.com/ecooxai/nixbox/releases)** and download the newest APK, the one at the top (now `NixBox-beta.apk`, 0.2.4).
 2. Open the file on an ARM64 phone with Android 13 or later, and let Android install it.
 3. The first start downloads Linux: about 300 MB for the full edition, 150 MB for the lite one. Keep about 2.5 GB free (1.6 GB for lite).
 4. The desktop opens by itself after 6 seconds, or press **Linux desktop** at the top right.
@@ -109,7 +109,7 @@ The desktop is [Aurora](https://github.com/ecooxai/aurora-wm).
     ./xdriver/build.sh              the X driver
     ./rootfs/build.sh               packages (rootfs/packages.txt)
     EDITION=full ./rootfs/finish.sh the image, with the latest release of Aurora (AURORA=v0.6.7 takes that one); EDITION=lite; LEVEL=22 for a release
-    ./app/build.sh                  ~/nixbox-work/out/NixBox.apk; BETA=1: NixBox-beta.apk, an app of its own that takes Linux from the release nixbox-beta
+    ./app/build.sh                  ~/nixbox-work/out/NixBox.apk; BETA=1: NixBox-beta.apk, an app of its own that takes Linux from the release nixbox-beta; DEV=1: NixBox-dev.apk, another one
 
 It needs Docker, clang 15, Android's public headers (AOSP) and a few system libraries copied from a phone; there is no Gradle and no NDK. A release holds `NixBox.apk`, `rootfs-full.tar.zst`, `rootfs-lite.tar.zst` and `latest.json`, which the app reads.
 

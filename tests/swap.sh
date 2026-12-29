@@ -13,6 +13,7 @@ list() { (cd "$1/home"; find . ! -type p -printf '%p %y %m %l %TY%Tm%Td%TH%TM%.2
 make() { # NAME [other file system]
     r=$T/$1; o=$r.old; mkdir -p "$r/home/nixbox"; echo new > "$r/v"; echo fresh > "$r/home/nixbox/.bashrc"; if [ -n "${2:-}" ]; then mkdir "$S/$1"; ln -s "$S/$1" "$o"; else mkdir "$o"; fi
     mkdir -p "$o/home/nixbox/.config/a b" "$o/home/nixbox/ro"; echo old > "$o/v"; touch "$o/.complete"; ( cd "$o/home/nixbox"; echo mine > .bashrc; head -c 3000000 /dev/urandom > big; echo x > "a b"; echo s > ro/f; echo k > shut; chmod 755 "a b"; chmod 000 shut; chmod 500 ro; ln -s /nowhere link; mkfifo pipe; touch -d 2020-01-02 big; chmod 700 . )
+    mkdir -p "$o/usr/ro"; touch "$o/usr/ro/f"; chmod 500 "$o/usr/ro"; chmod 555 "$o/."        # as systemd leaves it on the phone
     want=$(list "$o"); }
 end() { [ "$(cat "$r/v")" = "$2" ] && [ "$(list "$r")" = "$want" ] && [ ! -e "$o" ] && [ -e "$r/.complete" ] && echo "PASS $1" || { echo "FAIL $1"; diff <(echo "$want") <(list "$r") || true; bad=1; }; }
 bad=0
@@ -22,5 +23,5 @@ make busy; (for i in {1..300}; do mkdir -p "$r/home/nixbox/.cache" 2>/dev/null |
 make early; $J settle "$r"; end "cut off before the home folder: the old one is back" old
 make moved; $J home "$r"; $J settle "$r"; end "cut off after the move" new
 make copied x; $J nosettle "$r"; $J settle "$r"; end "cut off after the copy" new
-make gone; chmod -R u+rwx "$o/home"; rm -rf "$o/home" "$r/home"; $J settle "$r" 2>/dev/null && { echo "FAIL lost home"; bad=1; } || { [ -e "$o/v" ] && echo "PASS no home folder anywhere: nothing deleted"; }
+make gone; chmod -R u+rwx "$o/home"; chmod u+w "$o"; rm -rf "$o/home" "$r/home"; $J settle "$r" 2>/dev/null && { echo "FAIL lost home"; bad=1; } || { [ -e "$o/v" ] && echo "PASS no home folder anywhere: nothing deleted"; }
 exit $bad

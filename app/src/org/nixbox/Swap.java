@@ -7,8 +7,9 @@ import java.util.*;
 /** Puts a new Linux in the place of the old one. The old one waits in ROOT.old until the new one is whole, which ROOT/.complete says. No Android in here: tests/swap.sh runs it on a computer. */
 class Swap {
     interface Say { void say(String s); }
+    private static void run(String... c) throws IOException { try { new ProcessBuilder(c).redirectErrorStream(true).redirectOutput(new File("/dev/null")).start().waitFor(); } catch (InterruptedException e) { throw new InterruptedIOException(); } }
     static void delete(File f) throws IOException {
-        for (int i = 0; ; i++) { try { new ProcessBuilder("rm", "-rf", f.getPath()).start().waitFor(); } catch (InterruptedException e) { throw new InterruptedIOException(); }
+        for (int i = 0; ; i++) { if (i > 0) run("chmod", "-R", "u+rwx", f.getPath()); run("rm", "-rf", f.getPath());      // nothing can be deleted in a folder without the right to write
             if (!Files.exists(f.toPath(), LinkOption.NOFOLLOW_LINKS)) return; if (i == 3) throw new IOException("cannot delete " + f); }
     }
     /** After a replacement, finished or cut off: keeps the one that is whole. */
@@ -17,16 +18,18 @@ class Swap {
         if (!new File(r, ".complete").exists()) {
             if (new File(old, "home/nixbox").exists()) { delete(r); move(old, r, "cannot restore Linux"); return; }
             if (!new File(r, "home/nixbox").exists()) throw new IOException("cannot find the home folder; nothing was deleted");
-            new File(r, ".complete").createNewFile();          // the home folder was moved, and then it was cut off
+            writable(r); new File(r, ".complete").createNewFile();          // the home folder was moved, and then it was cut off
         }
         delete(old);
     }
     static void move(File a, File b, String what) throws IOException { try { Files.move(a.toPath(), b.toPath(), StandardCopyOption.ATOMIC_MOVE); } catch (IOException e) { throw new IOException(what + ": " + e, e); } }
+    /** systemd makes the root folder read-only (0555), as on a PC. There, root may still write; an app may not, and could not take the home folder out. */
+    private static void writable(File d) throws IOException { Set<PosixFilePermission> m = Files.getPosixFilePermissions(d.toPath()); if (m.add(PosixFilePermission.OWNER_WRITE)) Files.setPosixFilePermissions(d.toPath(), m); }
     /** Moves the home folder from the old system to the new one, or copies it where it cannot be moved. Either way the old system is whole until the new one is. */
     static void home(File old, File r, Say log) throws IOException {
         File from = new File(old, "home"), to = new File(r, "home"); if (!new File(from, "nixbox").exists()) throw new IOException("the old system has no home folder");
         IOException why = null;
-        for (int i = 0; i < 3; i++) try { delete(to); Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE); return; } catch (IOException e) { why = e; log.say("moving the home folder: " + e); }
+        for (int i = 0; i < 3; i++) try { writable(old); writable(r); delete(to); Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE); return; } catch (IOException e) { why = e; log.say("moving the home folder: " + e); }
         try { delete(to); copy(from.toPath(), to.toPath()); } catch (IOException e) { e.addSuppressed(why); throw new IOException("cannot move the home folder (" + why + ") nor copy it (" + e + ")", e); }
     }
     private static void copy(Path from, Path to) throws IOException {
