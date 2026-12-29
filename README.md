@@ -6,6 +6,25 @@ NixBox is an ordinary Android app with Arch Linux ARM64 inside: a full X11 deskt
 Linux programs run directly on the processor as Android processes. The few system calls that Android forbids are caught (seccomp) and answered
 inside the process, so there is no layer in between that costs speed.
 
+## Download and install
+
+1. Open the **[release page](https://github.com/ecooxai/nixbox/releases)** and download the newest APK, the one at the top (now `NixBox-beta.apk`, 0.2.1).
+2. Open the file on an ARM64 phone with Android 13 or later, and let Android install it.
+3. The first start downloads Linux: about 300 MB for the full edition, 150 MB for the lite one. Keep about 2.5 GB free (1.6 GB for lite).
+4. The desktop opens by itself after 6 seconds, or press **Linux desktop** at the top right.
+
+**"Could not start: 18446744073709551615"?** That is a fault of 0.2.0 on phones with a newer kernel, fixed in 0.2.1. NixBox Beta installs beside NixBox, with its own Linux and home folder.
+
+| Edition | Contains |
+|---|---|
+| Full (default) | the desktop and Chromium, which opens with it |
+| Lite | the desktop only |
+
+The start page shows the phone's model, processor, GPU, memory and battery, and looks for updates of the app and of Linux; nothing is updated without asking.
+Under **Advanced**: edition, GPU driver, screen size (1× is every pixel of the phone; 0.5× draws a quarter of the pixels and doubles each one exactly) and frame rate.
+
+The user is `nixbox`, the password `nixbox`, and `sudo` asks for none. SSH listens inside the phone only. **Change the password (`passwd`) before you open SSH to a network.**
+
 ## Thanks to
 
 NixBox stands on the work of others:
@@ -25,24 +44,6 @@ Each has its own license.
 - **A complete Linux.** systemd is the real service manager (`systemctl`, `journalctl`, user services), programs come from Arch's own packages, and there are `sudo` and an SSH server.
 - **Part of the phone.** One clipboard for text and pictures, sound, microphone, both cameras, touch, a touch keyboard, battery, processor and GPU load. The desktop turns with the phone, and the phone's storage is at `~/Android`.
 - **Easy.** Install the app and open it: it downloads Linux from this page's releases, picks the GPU driver for your phone and starts the desktop.
-
-## Install
-
-1. Download `NixBox.apk` from the [latest release](https://github.com/ecooxai/nixbox/releases/latest) and open it on an ARM64 phone.
-2. The first start downloads Linux: about 300 MB for the full edition, 150 MB for the lite one. Keep about 2.5 GB free (1.6 GB for lite).
-3. The desktop opens by itself after 6 seconds, or press **Linux desktop** at the top right.
-
-**"Could not start: 18446744073709551615"?** That is a fault of 0.2.0 on phones with a newer kernel. It is fixed in [NixBox Beta](https://github.com/ecooxai/nixbox/releases/tag/nixbox-beta), which installs beside NixBox, with its own Linux and home folder.
-
-| Edition | Contains |
-|---|---|
-| Full (default) | the desktop and Chromium, which opens with it |
-| Lite | the desktop only |
-
-The start page shows the phone's model, processor, GPU, memory and battery, and looks for updates of the app and of Linux; nothing is updated without asking.
-Under **Advanced**: edition, GPU driver, screen size (1× is every pixel of the phone; 0.5× draws a quarter of the pixels and doubles each one exactly) and frame rate.
-
-The user is `nixbox`, the password `nixbox`, and `sudo` asks for none. SSH listens inside the phone only. **Change the password (`passwd`) before you open SSH to a network.**
 
 ## GPU
 
