@@ -2,6 +2,37 @@
 
 Fork of [ecooxai/nixbox](https://github.com/ecooxai/nixbox) at 8bc044d (beta 0.2.4), with the author's permission (see NOTICE).
 
+## 0.2.0-cli-a31 — 2026-12-29 (prerelease)
+
+New features, then a debugging pass and tests for each. Everything is kept to what the Galaxy A31 has: ARMv8.0 code for the Helio P65
+(no LSE atomics, checked by a test), only Android 11 (API 30) calls or version-guarded ones, only Linux 4.14 system calls; no GPU use.
+
+### Android bridge (Linux commands, app side in Bridge.java and Shared.java)
+- `clip-copy`, `clip-paste`: Android's clipboard (paste while NixBox is on screen: Android 10+ rule). `open`/`xdg-open URL|FILE`,
+  `share FILE|TEXT`: the phone's browser or viewer and the share sheet; files go out as content:// addresses with a read grant
+  (provider not exported). `notify TITLE TEXT [ID]`, `battery`. Over 127.0.0.1 with a per-start secret in /var/lib/nixbox/bridge (600).
+### App
+- Extra keys: PASTE key; the row is configurable in ~/.config/nixbox/keys (LABEL SEQUENCE, escapes, CTRL/ALT/PASTE/COPY/FIND).
+- Keep running: partial wake lock + Wi-Fi lock (menu and notification), battery-optimization exemption and Samsung "Sleeping apps" hint.
+- Logs: device, checks, the app's logcat, Linux and service logs in one view; Share and Copy.
+- Settings: 5 colour themes, a font of your own (~/.config/nixbox/font.ttf), Persian/Arabic display on/off, sessions in tmux.
+- Persian and Arabic: right-to-left order and joined letters in the terminal, from Termux PR #5179 (reviewed first; see NOTICE).
+- Find in output (older/newer), tap a link to open it, hardware keyboard shortcuts (Ctrl+Shift+V/C/T/W/F, Ctrl+Tab, Ctrl+= / Ctrl+-);
+  mouse support as in Termux. The number of tabs comes back after Android ended the app.
+- Back up / restore the home folder (tar.zst, through Android's file picker); an automatic backup before Linux is replaced by an update.
+- Install Linux from a file (rootfs-cli.tar.zst) instead of the download; downloads already resumed where they broke off.
+### Linux
+- SysV semaphores and message queues emulated (semget/semop/semtimedop/semctl, msgget/msgsnd/msgrcv/msgctl): waiting calls wait after
+  the signal handler with the program's own signal mask (^C works) and run again; robust lock owners (thread ids).
+- `pkg mirror` (time every mirror, fastest first), `pkg mirror reset`, `pkg proxy URL|off`. tmux in the base system.
+### Debugging and tests
+- Static: clang analyzer, cppcheck, javac -Xlint, shellcheck. Found and fixed: a lock owner per process instead of per thread (two
+  threads of a program could both enter), `exec ... 2>/dev/null` silencing all later errors of nixbox-bridge, a 128 KB argument limit
+  for clip-copy (now stdin), a proxy check that let `http://x; ...` through.
+- Tests: tests/core (11 checks: SysV IPC incl. a 4-process x 3-thread stress test, ARMv8.0-only), tests/rootfs/run-tools.sh (14:
+  bridge protocol against a stand-in, pkg mirror with local mirrors, pkg proxy), tests/app/run-jvm.sh (18: keys, links, find),
+  tests/app/run-bidi.sh (64 JUnit tests of the RTL renderer), and bridge checks in tests/android11/run.sh (emulator, phone).
+
 ## 0.1.2-cli-a31 — 2026-12-29 (prerelease)
 
 Three debugging passes over the whole project, each with other tools.
