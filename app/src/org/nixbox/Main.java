@@ -53,6 +53,10 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
         if (Box.sessions.isEmpty()) { int n = Math.max(1, Math.min(8, getPreferences(0).getInt("tabs", 1))); for (int i = 0; i < n; i++) add(); show(Math.min(getPreferences(0).getInt("current", 0), Box.sessions.size() - 1)); }
         else show(Math.min(getPreferences(0).getInt("current", 0), Box.sessions.size() - 1));
         installed(getIntent()); script(getIntent());
+        // after an update of the app: look once whether a newer Linux came with it (the termux-* commands and zsh live in Linux)
+        try { long code = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode(); SharedPreferences pr = Extras.prefs(this);
+            if (pr.getLong("seenCode", 0) != code) { boolean first = pr.getLong("seenCode", 0) == 0; pr.edit().putLong("seenCode", code).apply(); if (!first && Box.installed(this)) ui.postDelayed(this::updates, 1500); } }
+        catch (Exception e) { Log.w("nixbox", "version", e); }
         // Samsung ends apps it thinks are idle; on the Galaxy A31 that ends Linux. Ask once, at the first start.
         if (!Extras.prefs(this).getBoolean("askedBattery", false) && !getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) {
             Extras.prefs(this).edit().putBoolean("askedBattery", true).apply();
@@ -160,7 +164,7 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
         u.add(0, 12, 0, Box.wakeLocked() ? "Keep running: on (tap to turn off)" : "Keep running (wake lock)");
         if (!getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) u.add(0, 13, 0, "Battery: let NixBox run unrestricted");
         u.add(0, 14, 0, "Back up home folder"); u.add(0, 15, 0, "Restore home folder"); u.add(0, 16, 0, "Install Linux from a file");
-        u.add(0, 4, 0, "Compatibility report"); u.add(0, 5, 0, "Storage used"); u.add(0, 6, 0, "Check for updates");
+        u.add(0, 4, 0, "Compatibility report"); u.add(0, 5, 0, "Storage used"); u.add(0, 6, 0, "Check for updates"); u.add(0, 19, 0, "Reinstall Linux (keeps your home folder)");
         if (!Environment.isExternalStorageManager()) u.add(0, 7, 0, "Allow phone storage (~/Android)");
         u.add(0, 8, 0, "Shut down Linux");
         m.setOnMenuItemClickListener(it -> { switch (it.getItemId()) {
@@ -171,6 +175,8 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
             case 9: find(); break; case 10: settings(); break; case 11: logs(); break;
             case 12: startService(new Intent(this, Box.class).setAction(Box.wakeLocked() ? "unlock" : "lock")); break;
             case 13: unrestricted(); break;
+            case 19: new AlertDialog.Builder(this).setTitle("Reinstall Linux").setMessage("Downloads the newest Linux of NixBox CLI and puts it in place of this one. Your home folder (with what pkg installed), password and SSH keys stay; changes elsewhere (sudo pacman, /etc) are replaced. A backup of your home folder is made first.")
+                .setPositiveButton("Reinstall", (d, w) -> { startService(new Intent(this, Box.class).setAction("stop")); getSharedPreferences("box", 0).edit().putBoolean("update", true).apply(); toast("Linux shuts down; open the app again to reinstall it."); finishAndRemoveTask(); }).setNegativeButton("Cancel", null).show(); break;
             case 17: floating(); break; case 18: pinScript(); break;
             case 14: pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zstd").putExtra(Intent.EXTRA_TITLE, "nixbox-home-" + new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(new java.util.Date()) + ".tar.zst"), PICK_BACKUP); break;
             case 15: pick(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_RESTORE); break;

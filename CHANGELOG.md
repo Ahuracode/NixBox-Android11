@@ -2,6 +2,13 @@
 
 Fork of [ecooxai/nixbox](https://github.com/ecooxai/nixbox) at 8bc044d (beta 0.2.4), with the author's permission (see NOTICE).
 
+## 0.3.1-cli-a31 — 2026-12-29 (prerelease)
+
+- Fix (found on a Galaxy A31): 0.3.0's Linux had the same version as 0.2.0's (both "2026.12.29-cli"), so "Check for updates" kept the
+  old Linux, and with it no termux-* commands and no zsh. Linux versions now carry the build number (2026.12.29.N-cli).
+- After an update of the app, NixBox looks for a newer Linux by itself once. ⋮ > Reinstall Linux puts the newest one in place any time
+  (home folder, password and SSH keys stay; a backup is made first).
+
 ## 0.3.0-cli-a31 — 2026-12-29 (prerelease)
 
 What Termux keeps in five extra apps, inside NixBox, and zsh as the shell. Kept to the Galaxy A31: Android 11 (API 30) calls only.

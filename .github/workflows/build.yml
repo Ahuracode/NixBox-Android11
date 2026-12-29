@@ -54,13 +54,16 @@ jobs:
       - name: packages (pacman in a chroot of Arch Linux ARM)
         run: sudo -E ./rootfs/build.sh
       - name: image
-        run: sudo -E env "PATH=$PATH" VERSION=$(date -u +%Y.%m.%d) ./rootfs/finish.sh
+        run: |
+          # the build number makes two builds of one day different versions (0.3.0 had the same version as 0.2.0, so "Check for updates" kept the old Linux)
+          V=$(date -u +%Y.%m.%d).$GITHUB_RUN_NUMBER; echo "$V-cli" > rootfs-cli.version
+          sudo -E env "PATH=$PATH" VERSION=$V ./rootfs/finish.sh; sudo cp rootfs-cli.version work/out/
       - name: sizes
         run: |
           sudo du -sb work/image-cli | sudo tee work/out/rootfs-cli.extracted-bytes      # work/out belongs to root after the sudo build
           ls -l work/out/rootfs-cli.tar.zst
       - uses: actions/upload-artifact@v4
-        with: { name: rootfs, path: "work/out/rootfs-cli.tar.zst\nwork/out/rootfs-cli.extracted-bytes" }
+        with: { name: rootfs, path: "work/out/rootfs-cli.tar.zst\nwork/out/rootfs-cli.extracted-bytes\nwork/out/rootfs-cli.version" }
 
   host:
     needs: [native, rootfs]
@@ -159,7 +162,7 @@ jobs:
         with: { path: out, merge-multiple: true }
       - name: latest.json
         run: |
-          cd out; V=${GITHUB_REF_NAME#v}; R=$(date -u +%Y.%m.%d)-cli
+          cd out; V=${GITHUB_REF_NAME#v}; R=$(cat rootfs-cli.version)
           code=$(grep -o 'android:versionCode="[0-9]*"' ../app/AndroidManifest.xml | grep -o '[0-9]*')
           jq -n --arg v "$V" --arg r "$R" --argjson code "$code" \
             --arg as "$(sha256sum NixBox-CLI-A31.apk | cut -d' ' -f1)" --argjson az $(stat -c %s NixBox-CLI-A31.apk) \
