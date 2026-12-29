@@ -450,6 +450,7 @@ public final class TerminalView extends View {
     }
 
     public void setTypeface(Typeface newTypeface) {
+        if (mRenderer == null) return;     // no text size yet: setTextSize makes the renderer (with a monospace typeface)
         mRenderer = new TerminalRenderer(mRenderer.mTextSize, newTypeface);
         updateSize();
         invalidate();

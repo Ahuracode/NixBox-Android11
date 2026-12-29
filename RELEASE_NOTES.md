@@ -5,6 +5,8 @@ Based on NixBox by ecooxai — https://github.com/ecooxai/nixbox — forked with
 NixBox CLI: Arch Linux ARM on Android 11+ as a text terminal. No root, no PRoot, no GPU, no desktop. The native engine of NixBox
 (ELF loader + seccomp system-call layer) adapted to Linux 4.14 and Android 11; systemd replaced by the nbsv service manager.
 
+0.1.1: fixes the crash at the first start (the app closed at once on every phone), a hang of the terminal relay and five memory bugs of the native core; see CHANGELOG.md.
+
 Assets
 - `NixBox-CLI-A31.apk` — the app (org.nixbox.cli.a31, minSdk 30), installs beside upstream NixBox
 - `rootfs-cli.tar.zst` — the CLI root file system; the app downloads it by itself on the first start

@@ -60,9 +60,10 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
         TextView plus = key("+", v -> add()); plus.setContentDescription("New terminal session"); top.addView(plus, new LinearLayout.LayoutParams(dp(44), dp(36)));
         TextView menu = key("⋮", this::menu); menu.setContentDescription("Menu"); LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(dp(44), dp(36)); mp.leftMargin = dp(4); top.addView(menu, mp);
         all.addView(top, new LinearLayout.LayoutParams(-1, -2));
-        term = new TerminalView(this, null); term.setTerminalViewClient(this); term.setTypeface(Typeface.MONOSPACE); term.setKeepScreenOn(true);
+        term = new TerminalView(this, null); term.setTerminalViewClient(this); term.setKeepScreenOn(true);
         term.setFocusable(true); term.setFocusableInTouchMode(true); term.setBackgroundColor(BG);
-        fontPx = getPreferences(0).getFloat("font", dp(13)); term.setTextSize(Math.round(fontPx));
+        // the text size makes the renderer; the typeface can only be set on one that exists (it crashed at the first start when set before)
+        fontPx = getPreferences(0).getFloat("font", dp(13)); term.setTextSize(Math.round(fontPx)); term.setTypeface(Typeface.MONOSPACE);
         all.addView(term, new LinearLayout.LayoutParams(-1, 0, 1));
         // keys a phone keyboard lacks
         LinearLayout keys = new LinearLayout(this); keys.setPadding(dp(2), dp(3), dp(2), dp(3)); keys.setBackgroundColor(BAR);

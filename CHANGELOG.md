@@ -2,6 +2,31 @@
 
 Fork of [ecooxai/nixbox](https://github.com/ecooxai/nixbox) at 8bc044d (beta 0.2.4), with the author's permission (see NOTICE).
 
+## 0.1.1-cli-a31 — 2026-12-29 (prerelease)
+
+### Fixed
+- **The app closed at once on every phone.** `Main` set the terminal's typeface before its text size; the renderer is made by
+  `setTextSize`, so `setTypeface` dereferenced a null renderer (NullPointerException in `onCreate`). The size is set first now, and
+  `TerminalView.setTypeface` does nothing while there is no renderer yet.
+- **pty relay could hang for good** (core/pty.c): the terminal's master is non-blocking and input was written with a loop that retried
+  EAGAIN without reading the program's output. A program that writes much before it reads its input (a paste into a busy shell) filled
+  both queues and the relay spun at 100% CPU forever. While the input queue is full the relay now waits with ppoll and passes the
+  program's output on; it stops waiting when the program has ended.
+- **exec of a script with a long `#!` argument** (core/trap.c): the rest of the line (up to 250 bytes) was copied into a 128-byte
+  stack buffer, overwriting the interpreter's name (exec failed with ENOENT, or worse). The buffer is as large as the line now.
+- **unpack, GNU long names and links** (core/unpack.c): up to 64 KB were copied into the 8 KB name/link buffers. Too long now ends
+  with "name too long".
+- **unpack, pax records**: a record length larger than the header made the parser write past its end. Records are checked against the
+  header now ("bad pax header").
+- **unpack, root + name**: the joined path could run past the 8 KB path buffers (for files and hard links). Checked now ("path too long").
+- **SysV shm attachment table full** (core/sysv.c): the 513th `shmat` mapped the segment but did not record it, so `shmdt` could never
+  unmap it. It is refused with EMFILE now and nothing stays mapped; `shmat` of a segment that cannot be read is refused too.
+
+### Tests and CI
+- New `tests/core/run-core.sh`, run in the `native` job: one test per fix above (before the fixes: pty hang, shebang ENOENT,
+  pax header accepted, shm mapping left behind; the unpack name and path tests check the archive is refused before any copy).
+- CI: the rootfs job's `tee` into the root-owned work/out now runs with sudo; `tests/api30-check.py` reads API levels such as "37.0".
+
 ## 0.1.0-cli-a31 — 2026-12-29 (prerelease)
 
 ### Removed (CLI only)

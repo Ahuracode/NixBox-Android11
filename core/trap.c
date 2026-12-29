@@ -159,7 +159,7 @@ static void put_state(char *b, const char *guest_exe, const char *host, const u3
 static u32 *my_slot(void);
 long do_exec(int dirfd, const char *path, char **argv, char **envp, int flags, u64 mask) {
     int first = S.exe[0] == 1;
-    char buf[PATHLEN], over[PATHLEN]; char head[256]; char interp[256], arg[128]; const char *host; long fd; u32 id[IDS]; struct stat st;
+    char buf[PATHLEN], over[PATHLEN]; char head[256]; char interp[256], arg[256] /* as big as head: the rest of a "#!" line may be 250 bytes */; const char *host; long fd; u32 id[IDS]; struct stat st;
     int argc = 0, envc = 0; if (argv) while (argv[argc]) argc++; if (envp) while (envp[envc]) envc++;
     // at most two more arguments for each script on the way to an interpreter
     long bytes = (argc + 12 + envc + 3) * 8, big = 0; char **av;

@@ -27,6 +27,31 @@ static int write_all(int fd, const char *b, long n) {
     while (n > 0) { long w = SC(__NR_write, fd, b, n); if (w == -EINTR || w == -EAGAIN) continue; if (w <= 0) return -1; b += w; n -= w; }
     return 0;
 }
+static long pid; static int status, done;
+static void reap(void) { if (!done && SC(__NR_wait4, pid, &status, WNOHANG, 0) == pid) done = 1; }
+// Input for the terminal. Its master is non-blocking, and a program that writes much (and reads its input only later) fills the terminal's
+// input queue while it waits for its output to be taken: waiting for room without taking that output would never end. So while the
+// queue is full, what the program writes is passed on meanwhile. Gives up when the program ended (its input is no use then) or the
+// terminal broke; 0 when all was written or the rest is not needed, -1 when the relay has to end.
+static int to_master(int m, const char *b, long n) {
+    static char out[16384];
+    while (n > 0) {
+        long w = SC(__NR_write, m, b, n);
+        if (w > 0) { b += w; n -= w; continue; }
+        if (w == -EINTR) continue;
+        if (w != -EAGAIN) return -1;
+        struct pollfd q = { m, POLLIN | POLLOUT, 0 }; struct __kernel_timespec to = { 0, 250000000 };
+        long r = SC(__NR_ppoll, &q, 1, &to, 0, 8);
+        if (r < 0 && r != -EINTR) return -1;
+        if (q.revents & POLLIN) {
+            long k = SC(__NR_read, m, out, sizeof out);
+            if (k > 0) { if (write_all(1, out, k)) return -1; }
+            else if (k != -EAGAIN && k != -EINTR) return -1;
+        } else if (q.revents & (POLLHUP | POLLERR)) return -1;
+        if (!r) { reap(); if (done) return 0; }
+    }
+    return 0;
+}
 static void set_size(int m, int rows, int cols) {
     struct winsize w = { (unsigned short)rows, (unsigned short)cols, 0, 0 }; SC(__NR_ioctl, m, TIOCSWINSZ, &w);
 }
@@ -45,7 +70,7 @@ __attribute__((noreturn)) void start(u64 *sp) {
     set_size(m, rows, cols);
     SC(__NR_fcntl, m, F_SETFL, O_RDWR | O_NONBLOCK);      // reads never block: a background program may keep the terminal open after the shell ended
     char slave[40]; putnum(put(slave, "/dev/pts/"), n);
-    long pid = SC(__NR_clone, SIGCHLD, 0, 0, 0, 0);
+    pid = SC(__NR_clone, SIGCHLD, 0, 0, 0, 0);
     if (pid < 0) { say("cannot fork", pid); SC(__NR_exit_group, 2); }
     if (pid == 0) {
         SC(__NR_setsid);
@@ -60,7 +85,7 @@ __attribute__((noreturn)) void start(u64 *sp) {
     }
     // relay
     static char buf[16384]; u8 frame[5]; int have = -1;     // have >= 0: inside a size frame
-    int in_open = 1, status = 0, done = 0;
+    int in_open = 1;
     for (;;) {
         struct pollfd p[2] = { { 0, POLLIN, 0 }, { (int)m, POLLIN, 0 } };
         struct __kernel_timespec to = { 0, 250000000 };
@@ -77,7 +102,7 @@ __attribute__((noreturn)) void start(u64 *sp) {
                     if (c == 0xff) { if (i > start_) { memmove(buf + o, buf + start_, i - start_); o += i - start_; } have = 0; start_ = i + 1; }
                 }
                 if (k > start_) { memmove(buf + o, buf + start_, k - start_); o += k - start_; }
-                if (o && write_all(m, buf, o)) break;
+                if (o && to_master(m, buf, o)) break;
             }
         }
         if (p[1].revents & POLLIN) {
@@ -85,7 +110,7 @@ __attribute__((noreturn)) void start(u64 *sp) {
             if (k > 0) { if (write_all(1, buf, k)) { SC(__NR_kill, -pid, SIGHUP); break; } continue; }
             if (k != -EINTR && k != -EAGAIN) break;          // EIO: nothing has the terminal open any more
         } else if (p[1].revents & (POLLHUP | POLLERR)) break;
-        if (!done) { long w = SC(__NR_wait4, pid, &status, WNOHANG, 0); if (w == pid) done = 1; }
+        reap();
         if (done) {      // the shell ended: what it wrote last is still to be read, then end even if a background program keeps the terminal
             long k; while ((k = SC(__NR_read, m, buf, sizeof buf)) > 0) if (write_all(1, buf, k)) break;
             break;

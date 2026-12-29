@@ -15,13 +15,17 @@ ALLOWED = {
     "android/app/Service.startForeground(ILandroid/app/Notification;I)V": "Box: SDK_INT >= 34 only (API 29 anyway)",
 }
 
+def level(v):
+    # API levels: "30", and since API 36's minor releases also "36.1" or "37.0"; the major level decides what Android 11 has
+    return int(str(v).split(".")[0])
+
 def load_api(path):
     root = ET.parse(path).getroot(); classes = {}
     for c in root.iter("class"):
-        since = int(c.get("since", "1")); name = c.get("name")
+        since = level(c.get("since", "1")); name = c.get("name")
         members = {}
         for m in list(c.findall("method")) + list(c.findall("field")):
-            members[m.get("name")] = int(m.get("since", since)), m.get("removed")
+            members[m.get("name")] = level(m.get("since", since)), m.get("removed")
         ext = [e.get("name") for e in c.findall("extends")] + [e.get("name") for e in c.findall("implements")]
         classes[name] = (since, members, ext)
     return classes

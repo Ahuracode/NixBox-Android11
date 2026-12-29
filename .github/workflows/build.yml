@@ -34,6 +34,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld llvm
       - run: ./core/build.sh
+      - name: core tests (pty relay, exec, unpack, shm)
+        run: sudo apt-get install -y -qq zstd libc6-dev && tests/core/run-core.sh work/out
       - uses: actions/upload-artifact@v4
         with: { name: native, path: work/out/lib*.so }
 
@@ -53,7 +55,7 @@ jobs:
         run: sudo -E env "PATH=$PATH" VERSION=$(date -u +%Y.%m.%d) ./rootfs/finish.sh
       - name: sizes
         run: |
-          sudo du -sb work/image-cli | tee work/out/rootfs-cli.extracted-bytes
+          sudo du -sb work/image-cli | sudo tee work/out/rootfs-cli.extracted-bytes      # work/out belongs to root after the sudo build
           ls -l work/out/rootfs-cli.tar.zst
       - uses: actions/upload-artifact@v4
         with: { name: rootfs, path: "work/out/rootfs-cli.tar.zst\nwork/out/rootfs-cli.extracted-bytes" }

@@ -28,11 +28,12 @@ long sysv(int nr, const long *a) {
     }
     case __NR_shmat: {
         int ro = a[2] & SHM_RDONLY; name(p, "", a[0]); fd = SC(__NR_openat, AT_FDCWD, p, (ro ? O_RDONLY : O_RDWR) | O_CLOEXEC); if (fd < 0) return -EINVAL;
-        SC(__NR_fstat, fd, &st); r = SC(__NR_mmap, a[1], st.st_size, ro ? PROT_READ : PROT_READ | PROT_WRITE, MAP_SHARED | (a[1] ? MAP_FIXED : 0), fd, 0); SC(__NR_close, fd);
+        if (SC(__NR_fstat, fd, &st) || !st.st_size) { SC(__NR_close, fd); return -EINVAL; } r = SC(__NR_mmap, a[1], st.st_size, ro ? PROT_READ : PROT_READ | PROT_WRITE, MAP_SHARED | (a[1] ? MAP_FIXED : 0), fd, 0); SC(__NR_close, fd);
         if (r < 0 && r > -4096) return r;
         if (!is_mine(a[0])) { if (st.st_mode & DOOMED) SC(__NR_unlinkat, AT_FDCWD, p, 0); else if (!(st.st_mode & OTHERS)) SC(__NR_fchmodat, AT_FDCWD, p, 0600 | OTHERS); }
-        for (int i = 0; i < MAPS; i++) { u64 z = 0; if (__atomic_compare_exchange_n(&maps[i].at, &z, r, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) { maps[i].size = st.st_size; maps[i].id = a[0]; break; } }
-        return r;
+        // an attachment shmdt cannot find again would stay mapped for good: with the table full, refuse it as the kernel does (SHMSEG)
+        for (int i = 0; i < MAPS; i++) { u64 z = 0; if (__atomic_compare_exchange_n(&maps[i].at, &z, r, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) { maps[i].size = st.st_size; maps[i].id = a[0]; return r; } }
+        if (!a[1]) SC(__NR_munmap, r, st.st_size); return -EMFILE;
     }
     case __NR_shmdt:
         for (int i = 0; i < MAPS; i++) if (maps[i].at == a[0] && a[0]) {

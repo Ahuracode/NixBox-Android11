@@ -33,6 +33,8 @@ static int fill(void) {      // the next part of the tar stream; 0 at its end
 static int take(void *d, u64 n) { u8 *p = d; while (n) { if (pos == have && !fill()) return 0; size_t c = have - pos < n ? have - pos : n; if (p) { memcpy(p, out + pos, c); p += c; } pos += c; n -= c; } return 1; }
 static u64 num(const char *s, int n) { u64 v = 0; if (*s & 0x80) { for (int i = 1; i < n; i++) v = v << 8 | (u8)s[i]; return v; } while (n && *s == ' ') s++, n--; while (n-- && *s >= '0' && *s <= '7') v = v * 8 + *s++ - '0'; return v; }
 static char name[8192], link[8192], full[8192], to[8192], ext[65536];
+// copies a name into one of the buffers above, or ends with an error when it does not fit
+static void put_name(char *to_, const char *from, const char *what) { if (strlen(from) >= sizeof name) fail("name too long:", what, 0); put(to_, from); }
 static void parents(char *p) { for (char *s = p + strlen(root) + 1; *s; s++) if (*s == '/') { *s = 0; SC(__NR_mkdirat, AT_FDCWD, p, 0755); *s = '/'; } }
 static void copy(const char *from, const char *dst, u32 mode) {
     long a = SC(__NR_openat, AT_FDCWD, from, O_RDONLY), b, n; if (a < 0) fail("hard link to", from, a);
@@ -51,10 +53,11 @@ void start_c(long *sp) {
         if (t == 'L' || t == 'K' || t == 'x' || t == 'g') {
             if (size >= sizeof ext) fail("header too long after", name, 0);
             take(ext, size); ext[size] = 0; take(0, -size & 511);
-            if (t == 'L') { put(name, ext); longname = 1; } else if (t == 'K') { put(link, ext); longlink = 1; }
-            else if (t == 'x') for (char *p = ext; *p;) {
-                const char *s = p; u64 n = getnum(&s); if (!n) break; p[n - 1] = 0; const char *v; s++;
-                if ((v = after(s, "path="))) { put(name, v); longname = 1; } else if ((v = after(s, "linkpath="))) { put(link, v); longlink = 1; } p += n;
+            if (t == 'L') { put_name(name, ext, "a long name"); longname = 1; } else if (t == 'K') { put_name(link, ext, "a long link"); longlink = 1; }
+            else if (t == 'x') for (char *p = ext, *end = ext + size; p < end && *p;) {      // records "LENGTH key=value\n"; LENGTH counts the whole record
+                const char *s = p; u64 n = getnum(&s); if (!n || n > (u64)(end - p) || *s != ' ' || s + 1 >= p + n) fail("bad pax header after", name, 0);
+                p[n - 1] = 0; const char *v; s++;
+                if ((v = after(s, "path="))) { put_name(name, v, "a pax path"); longname = 1; } else if ((v = after(s, "linkpath="))) { put_name(link, v, "a pax link"); longlink = 1; } p += n;
             }
             continue;
         }
@@ -63,11 +66,13 @@ void start_c(long *sp) {
         longname = longlink = 0;
         const char *n = name; if (n[0] == '.' && n[1] == '/') n += 2; while (*n == '/') n++; if (!*n || streq(n, ".")) { take(0, (size + 511) & ~511ul); continue; }
         for (const char *p = n; *p; p++) if (p[0] == '.' && p[1] == '.' && (p == n || p[-1] == '/') && (!p[2] || p[2] == '/')) fail("unsafe name", n, 0);
+        if (strlen(root) + strlen(n) + 2 > sizeof full) fail("path too long:", n, 0);
         char *e = put(put(put(full, root), "/"), n); if (e[-1] == '/') e[-1] = 0;
         long r = 0;
         if (t == '5') { r = SC(__NR_mkdirat, AT_FDCWD, full, 0755); if (r == -ENOENT) { parents(full); r = SC(__NR_mkdirat, AT_FDCWD, full, 0755); } if (r == -EEXIST) r = 0; if (!r) SC(__NR_fchmodat, AT_FDCWD, full, mode | 0700); }
         else if (t == '2' || t == '1') {
             const char *l = link; int host = inside(l, "/proc") || inside(l, "/sys") || (inside(l, "/dev") && !inside(l, "/dev/shm")) || inside(l, "/storage");
+            if (strlen(root) + strlen(l) + 2 > sizeof to) fail("link too long:", l, 0);
             if (t == '1') { if (l[0] == '.' && l[1] == '/') l += 2; put(put(put(to, root), "/"), l); }
             else put(*l == '/' && !host ? put(to, root) : to, l);
             SC(__NR_unlinkat, AT_FDCWD, full, 0); parents(full);
