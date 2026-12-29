@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- NixBox CLI, Samsung Galaxy A31 edition. Application id org.nixbox.cli.a31 (set by build.sh), so it installs beside upstream NixBox.
      minSdk 30 = Android 11, the Galaxy A31's last Android version; every newer API in the code is behind a version check. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.nixbox" android:versionCode="6" android:versionName="0.3.1-cli-a31">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.nixbox" android:versionCode="7" android:versionName="0.3.2-cli-a31">
   <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
   <uses-permission android:name="android.permission.INTERNET"/>
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>

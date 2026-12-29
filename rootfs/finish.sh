@@ -48,7 +48,7 @@ $S bash -ec 'cd "$1"; V=$2
   sed -i "s|^#\?NoExtract.*|NoExtract = usr/share/man/* usr/share/doc/* usr/share/gtk-doc/* usr/share/info/* usr/share/help/* usr/share/locale/* !usr/share/locale/locale.alias !usr/share/locale/en* !usr/share/locale/fa* usr/share/i18n/locales/* !usr/share/i18n/locales/en_US !usr/share/i18n/locales/fa_IR !usr/share/i18n/locales/i18n* !usr/share/i18n/locales/iso14651_t1* !usr/share/i18n/locales/translit_*|" etc/pacman.conf
   find usr/include \( -type f -o -type l \) | grep -vxFf "$3" | xargs -r rm -f; find usr/include -depth -type d -empty -delete
   for f in usr/lib/*.a usr/lib/*.o; do grep -qxF "$f" "$3" || rm -f "$f"; done
-  rm -rf usr/share/{man,doc,gtk-doc,info,help,gir-1.0,zsh,fish} usr/lib/{cmake,pkgconfig,girepository-1.0} usr/share/{pkgconfig,cmake,iso-codes} \
+  rm -rf usr/share/{man,doc,gtk-doc,info,help,gir-1.0,fish} usr/lib/{cmake,pkgconfig,girepository-1.0} usr/share/{pkgconfig,cmake,iso-codes} \
          var/cache/* var/log/*.log boot/* var/lib/pacman/sync etc/ssh/ssh_host_* usr/lib/udev/hwdb* usr/lib/systemd/{boot,catalog} etc/pacman.d/gnupg
   find usr/share/locale -mindepth 1 -maxdepth 1 -type d ! -name "en*" ! -name "fa*" -exec rm -rf {} +
   find usr/share/i18n/locales -mindepth 1 -maxdepth 1 ! -name en_US ! -name fa_IR ! -name "i18n*" ! -name "iso14651_t1*" ! -name "translit_*" -exec rm -rf {} + 2>/dev/null || true
@@ -58,6 +58,13 @@ $S bash -ec 'cd "$1"; V=$2
   # every program and library of the base finds the libraries it links: catches a package trimmed too much
   mount --bind /dev dev; missing=$(chroot . /bin/bash -c '"'"'for f in /usr/bin/* /usr/lib/*.so* /usr/lib/ssh/* /usr/lib/git-core/*; do [ -f "$f" ] && [ ! -L "$f" ] && head -c4 "$f" | grep -q ELF && /usr/lib/ld-linux-aarch64.so.1 --list "$f" 2>/dev/null | grep "not found" | sed "s|^|$f: |"; done'"'"' | sort -u || true); umount dev
   [ -z "$missing" ] || { echo "missing libraries:"; echo "$missing"; exit 1; }; echo "library check: every ELF file finds its libraries"
+  # zsh, the login shell: its function library survived the trimming (0.3.1 lost /usr/share/zsh and printed "vcs_info: function
+  # definition file not found" at every prompt), and an interactive zsh starts without one error line
+  for f in usr/share/zsh/functions/VCS_Info/vcs_info usr/share/zsh/functions/Zle/up-line-or-beginning-search usr/share/zsh/functions/Completion/compinit \
+           usr/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh usr/share/zsh/plugins/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh etc/zsh/zshrc usr/lib/nixbox/termux-api; do
+    [ -e "$f" ] || { echo "zsh check: $f is missing"; exit 1; }; done
+  mkdir -p tmp/zt; zerr=$(chroot . /usr/bin/env -i HOME=/tmp/zt TERM=xterm-256color PATH=/usr/bin /bin/zsh -ic "print -P \"\$PROMPT\" >/dev/null; zle -l up-line-or-beginning-search >/dev/null; vcs_info" 2>&1 </dev/null | grep -v "^$" | grep -vi "motd\|welcome" || true); rm -rf tmp/zt
+  if printf "%s" "$zerr" | grep -qi "not found\|error\|no such"; then echo "zsh check: an interactive zsh prints errors:"; echo "$zerr"; exit 1; fi; echo "zsh check: functions and plugins load"
   mkdir -p var/log/nixbox var/cache/pacman/pkg; rm -rf dev/* proc/* sys/* tmp/*; rmdir proc sys; ln -s /proc proc; ln -s /sys sys; mkdir -p dev/shm
   for n in null zero full random urandom tty ptmx pts; do ln -s /dev/$n dev/$n; done; ln -s /proc/self/fd dev/fd; for i in 0:stdin 1:stdout 2:stderr; do ln -s /proc/self/fd/${i%%:*} dev/${i##*:}; done
   rm -rf android/storage; ln -s /storage/emulated/0 android/storage; : > etc/machine-id; rm -f etc/resolv.conf; printf "nameserver 8.8.8.8\nnameserver 1.1.1.1\n" > etc/resolv.conf' _ "$O" "$VERSION" "$W/keep-headers.txt"

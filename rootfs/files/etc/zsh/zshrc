@@ -7,10 +7,13 @@ HISTFILE=~/.zsh_history HISTSIZE=20000 SAVEHIST=20000
 setopt share_history hist_ignore_all_dups hist_ignore_space hist_reduce_blanks extended_history
 setopt auto_cd interactive_comments no_beep prompt_subst
 
+# a function zsh does not find (a trimmed system) must not break every prompt: each one is used only when its file is there
+_nb_fn() { local m; m=( ${^fpath}/$1(N) ); (( $#m )) }
 # completion; the dump is checked for changes at most once a day (compinit is slow on a phone)
 fpath=(/usr/share/zsh/site-functions $fpath)
-autoload -Uz compinit
+if _nb_fn compinit; then autoload -Uz compinit
 if [[ -n ~/.zcompdump(#qN.mh+24) || ! -e ~/.zcompdump ]]; then compinit; else compinit -C; fi
+fi
 zstyle ':completion:*' menu select
 zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
 zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
@@ -22,13 +25,15 @@ bindkey -e
 bindkey '^[[H' beginning-of-line '^[OH' beginning-of-line '^[[1~' beginning-of-line
 bindkey '^[[F' end-of-line '^[OF' end-of-line '^[[4~' end-of-line
 bindkey '^[[3~' delete-char '^[[1;5C' forward-word '^[[1;5D' backward-word
-autoload -Uz up-line-or-beginning-search down-line-or-beginning-search
-zle -N up-line-or-beginning-search; zle -N down-line-or-beginning-search
-bindkey '^[[A' up-line-or-beginning-search '^[OA' up-line-or-beginning-search
-bindkey '^[[B' down-line-or-beginning-search '^[OB' down-line-or-beginning-search
+if _nb_fn up-line-or-beginning-search; then
+    autoload -Uz up-line-or-beginning-search down-line-or-beginning-search
+    zle -N up-line-or-beginning-search; zle -N down-line-or-beginning-search
+    bindkey '^[[A' up-line-or-beginning-search '^[OA' up-line-or-beginning-search
+    bindkey '^[[B' down-line-or-beginning-search '^[OB' down-line-or-beginning-search
+fi
 
 # prompt: like bash's (nixbox@galaxy-a31:~$), plus the exit code of a failed command and the git branch
-autoload -Uz vcs_info; zstyle ':vcs_info:git:*' formats ' %F{magenta}(%b)%f'; precmd() { vcs_info }
+if _nb_fn vcs_info; then autoload -Uz vcs_info; zstyle ':vcs_info:git:*' formats ' %F{magenta}(%b)%f'; precmd() { vcs_info }; fi
 PROMPT='%B%F{green}%n@%m%f%b:%B%F{blue}%~%f%b${vcs_info_msg_0_}%(?..%F{red} [%?]%f)%# '
 
 alias ls='ls --color=auto' ll='ls -la' la='ls -A' grep='grep --color=auto'

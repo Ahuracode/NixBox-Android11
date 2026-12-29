@@ -2,6 +2,12 @@
 
 Fork of [ecooxai/nixbox](https://github.com/ecooxai/nixbox) at 8bc044d (beta 0.2.4), with the author's permission (see NOTICE).
 
+## 0.3.2-cli-a31 — 2026-12-29 (prerelease)
+
+- Fix (found on a Galaxy A31): the trimming of the system removed /usr/share/zsh, zsh's own function library, so every prompt said
+  "vcs_info: function definition file not found" and ↑ said "up-line-or-beginning-search: function definition file not found". It is
+  kept now; the rootfs build fails if an interactive zsh prints an error, and the zshrc uses each function only when zsh finds it.
+
 ## 0.3.1-cli-a31 — 2026-12-29 (prerelease)
 
 - Fix (found on a Galaxy A31): 0.3.0's Linux had the same version as 0.2.0's (both "2026.12.29-cli"), so "Check for updates" kept the
