@@ -1,0 +1,36 @@
+NixBox CLI — Samsung Galaxy A31 Edition
+https://github.com/Ahuracode/NixBox-CLI-A31
+
+Based on NixBox by ecooxai — https://github.com/ecooxai/nixbox
+Forked with the author's permission, given by email on 2026-12-29, on the condition that the original creator is credited.
+The original author retains all rights to the original NixBox code. Upstream NixBox has no open-source license file; this fork
+does not grant or add a license for upstream's code. Use and redistribution of the original code follow the author's permission.
+Changes made in this fork (2026-12-29 onwards) are by Ahuracode; see CHANGELOG.md.
+
+------------------------------------------------------------------------------------------------------------------------------
+Upstream NixBox's "Thanks to" list (kept as in upstream's README; "Each has its own license"):
+
+- PocketNT (https://github.com/everettjf/PocketNT) runs Windows programs on Android without a virtual machine. NixBox began as
+  "the same, for Linux".
+- iDroid (https://github.com/tiann/iDroid) runs iOS on Android, and gave PocketNT its idea.
+- Arch Linux ARM (https://archlinuxarm.org) and Arch Linux (https://archlinux.org): the system inside, and every program pkg installs.
+- Mesa (https://mesa3d.org), with Turnip and zink: the GPU driver. virglrenderer and libepoxy: the GPU on other phones.
+  (Used by upstream NixBox; removed from this CLI edition.)
+- X.Org, systemd, PulseAudio, OpenSSH and Chromium: the desktop, services, sound, SSH and browser.
+  (Of these, this CLI edition keeps only OpenSSH; systemd is replaced by nbsv.)
+- Zstandard (https://github.com/facebook/zstd) unpacks Linux on the phone, and Aurora (https://github.com/ecooxai/aurora-wm) is the
+  desktop (removed from this CLI edition).
+
+------------------------------------------------------------------------------------------------------------------------------
+Third-party code in this repository
+
+- app/src/com/termux/terminal and app/src/com/termux/view, app/res/drawable/text_select_handle_*_material.xml,
+  app/res/values/termux_view_strings.xml: from Termux (https://github.com/termux/termux-app, tag v0.118.1), the terminal-emulator
+  and terminal-view libraries, licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0); they
+  derive from Jack Palevich's Android Terminal Emulator (Apache-2.0). Changes: TerminalSession.java rewritten to run the session
+  through a process (libnbpty.so) instead of a JNI library; JNI.java removed; the androidx RequiresApi annotation removed.
+- tests/android11-seccomp/*.TXT: copied from AOSP bionic (android11-release, libc/), Apache License 2.0.
+- core/build.sh downloads, at build time, AOSP bionic's copy of the Linux UAPI headers (Apache-2.0 / GPL-2.0 WITH Linux-syscall-note)
+  and Zstandard (BSD-3-Clause or GPL-2.0); libunpack.so contains zstd's decompressor (BSD-3-Clause).
+- The root file system (rootfs-cli.tar.zst, built by rootfs/) consists of Arch Linux ARM packages, each under its own license;
+  their license texts are in /usr/share/licenses inside it.

@@ -1,0 +1,161 @@
+name: build and test
+
+# Builds everything of NixBox CLI (Galaxy A31 edition) and tests what can be tested without the phone:
+#   native    the static runtime (libnixbox.so, libunpack.so, libnbpty.so), on an ARM64 runner
+#   rootfs    the CLI root file system (Arch Linux ARM, plain chroot, no Docker)
+#   host      the runtime on ARM64 Linux 6.x (GitHub's runner): tests/host/run-host.sh  -- not Android
+#   kernel414 the runtime on Linux 4.15 in qemu (the nearest packaged kernel to the A31's 4.14)  -- not Android
+#   apk       the APK, with the API 30 check of every framework call
+#   emulator  Android 11 (API 30) x86_64 emulator with ARM translation: install, start, Java side; the native runtime
+#             there runs under a binary translator and is not representative of a real ARM64 phone
+#   release   on a tag v*: a GitHub prerelease with the APK, rootfs-cli.tar.zst and latest.json
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: also install python and gcc in the tests (downloads ~250 MB)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  NIX_WORK: ${{ github.workspace }}/work
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld llvm
+      - run: ./core/build.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: native, path: work/out/lib*.so }
+
+  rootfs:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld llvm zstd
+      - uses: actions/cache@v4
+        with:
+          path: work/dl/alarm.tar.gz
+          key: alarm-aarch64-${{ github.run_id }}
+          restore-keys: alarm-aarch64-
+      - name: packages (pacman in a chroot of Arch Linux ARM)
+        run: sudo -E ./rootfs/build.sh
+      - name: image
+        run: sudo -E env "PATH=$PATH" VERSION=$(date -u +%Y.%m.%d) ./rootfs/finish.sh
+      - name: sizes
+        run: |
+          sudo du -sb work/image-cli | tee work/out/rootfs-cli.extracted-bytes
+          ls -l work/out/rootfs-cli.tar.zst
+      - uses: actions/upload-artifact@v4
+        with: { name: rootfs, path: "work/out/rootfs-cli.tar.zst\nwork/out/rootfs-cli.extracted-bytes" }
+
+  host:
+    needs: [native, rootfs]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq bc zstd
+      - run: chmod +x out/*.so && NET=1 FULL=${{ github.event_name == 'workflow_dispatch' && inputs.full && '1' || '0' }} tests/host/run-host.sh out | tee host.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: test-host, path: host.log }
+
+  kernel414:
+    needs: [native, rootfs]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-arm busybox-static cpio
+      - run: chmod +x out/*.so && NET=1 VM_CPUS=4 tests/kernel414/run-vm.sh out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: test-kernel415, path: out/vm414/vm.log }
+
+  apk:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: actions/download-artifact@v4
+        with: { name: native, path: work/out }
+      - name: signing key (repository secret, else a throwaway debug key)
+        env: { KS: '${{ secrets.NB_KEYSTORE_B64 }}' }
+        run: |
+          if [ -n "$KS" ]; then echo "$KS" | base64 -d > "$RUNNER_TEMP/nb.keystore"; echo "KEYSTORE=$RUNNER_TEMP/nb.keystore" >> $GITHUB_ENV; else echo "::warning::no NB_KEYSTORE_B64 secret: the APK is signed with a new debug key"; fi
+      - name: build
+        env: { KS_PASS: '${{ secrets.NB_KS_PASS }}', KS_ALIAS: '${{ secrets.NB_KS_ALIAS }}' }
+        run: |
+          [ -n "$KS_PASS" ] || unset KS_PASS; [ -n "$KS_ALIAS" ] || unset KS_ALIAS
+          ./app/build.sh
+      - name: Android 11 API check
+        run: python3 tests/api30-check.py work/build/apk/classes "$ANDROID_HOME/platforms/$(ls $ANDROID_HOME/platforms | sort -V | tail -1)/data/api-versions.xml"
+      - name: manifest
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          $BT/aapt2 dump badging work/out/NixBox-CLI-A31.apk | grep -E "^package|sdkVersion|targetSdk|native-code|uses-permission"
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: work/out/NixBox-CLI-A31.apk }
+
+  emulator:
+    needs: [apk, rootfs]
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: EMULATOR=1 APK=out/NixBox-CLI-A31.apk ROOTFS=out/rootfs-cli.tar.zst OUT=emu tests/android11/run.sh || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: test-emulator-api30, path: emu }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [apk, rootfs, host]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: latest.json
+        run: |
+          cd out; V=${GITHUB_REF_NAME#v}; R=$(date -u +%Y.%m.%d)-cli
+          code=$(grep -o 'android:versionCode="[0-9]*"' ../app/AndroidManifest.xml | grep -o '[0-9]*')
+          jq -n --arg v "$V" --arg r "$R" --argjson code "$code" \
+            --arg as "$(sha256sum NixBox-CLI-A31.apk | cut -d' ' -f1)" --argjson az $(stat -c %s NixBox-CLI-A31.apk) \
+            --arg rs "$(sha256sum rootfs-cli.tar.zst | cut -d' ' -f1)" --argjson rz $(stat -c %s rootfs-cli.tar.zst) --argjson rx "$(cut -f1 rootfs-cli.extracted-bytes)" \
+            '{apk: {version: $v, code: $code, file: "NixBox-CLI-A31.apk", sha256: $as, size: $az},
+              rootfs: {cli: {version: $r, file: "rootfs-cli.tar.zst", sha256: $rs, size: $rz, extracted: $rx}}}' > latest.json
+          cat latest.json
+      - name: prerelease
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --prerelease --title "NixBox CLI $GITHUB_REF_NAME (Galaxy A31 edition)" --notes-file RELEASE_NOTES.md
+          gh release upload "$GITHUB_REF_NAME" out/NixBox-CLI-A31.apk out/rootfs-cli.tar.zst out/latest.json --clobber

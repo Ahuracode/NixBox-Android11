@@ -1,3 +1,5 @@
+> Upstream NixBox development record (desktop/GPU era), kept for history. NixBox CLI results are in CHANGELOG.md and the CI logs.
+
 # Test record, 2026-12-27, phone with Adreno 710, Android display setting at 60 Hz
 
 | Check | Result |

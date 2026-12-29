@@ -1,0 +1,14 @@
+**Prerelease. Not yet tested on a Samsung Galaxy A31 or any real Android 11 phone.** Please run [TESTING-A31.md](https://github.com/Ahuracode/NixBox-CLI-A31/blob/main/TESTING-A31.md) and report.
+
+Based on NixBox by ecooxai — https://github.com/ecooxai/nixbox — forked with the author's permission, given by email 2026-12-29; original author retains rights to the original code.
+
+NixBox CLI: Arch Linux ARM on Android 11+ as a text terminal. No root, no PRoot, no GPU, no desktop. The native engine of NixBox
+(ELF loader + seccomp system-call layer) adapted to Linux 4.14 and Android 11; systemd replaced by the nbsv service manager.
+
+Assets
+- `NixBox-CLI-A31.apk` — the app (org.nixbox.cli.a31, minSdk 30), installs beside upstream NixBox
+- `rootfs-cli.tar.zst` — the CLI root file system; the app downloads it by itself on the first start
+- `latest.json` — versions, sizes and SHA-256 of both, read by the app
+
+What was tested: the runtime on ARM64 Linux 6.x (also under Android 11's app seccomp filter) and on Linux 4.15 in qemu, the app's
+API use against API 30; see CHANGELOG.md and LIMITATIONS.md for details and limits.
