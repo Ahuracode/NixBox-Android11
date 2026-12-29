@@ -3,3 +3,6 @@ build/
 core/shim/string.h
 core/shim/stdlib.h
 core/shim/sys/
+work/
+android11-results/
+a31-results/

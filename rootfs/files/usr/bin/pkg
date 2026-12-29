@@ -31,7 +31,7 @@ fresh() { [ -n "$(find "$DB/sync" -name '*.db' -mmin -1440 2>/dev/null)" ] || pa
 mine() { ls "$DB/local" | grep -vxFf "$DB/.system" | sed 's/-[^-]*-[^-]*$//'; }
 c=$1; shift 2>/dev/null
 case $c in
-i|a|add|install) [ $# -gt 0 ] || { usage; exit 1; }; prepare; fresh; pac -S --needed --noconfirm "$@"; r=$?; lists; rm -f "$R"/var/cache/pacman/pkg/*; exit $r;;
+i|a|add|install) [ $# -gt 0 ] || { usage; exit 1; }; prepare; fresh; pac -S --needed --noconfirm "$@"; r=$?; lists; /usr/lib/nixbox/sysusers / 2>/dev/null; rm -f "$R"/var/cache/pacman/pkg/*; exit $r;;
 f|find|search) prepare; fresh; pac -Ss "$@";;
 rm|remove) prepare; for p; do mine | grep -qx -- "$p" || { echo "pkg: $p is not one of yours (see: pkg ls)" >&2; exit 1; }; done
     pac -R --noconfirm "$@"; r=$?

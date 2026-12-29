@@ -16,7 +16,12 @@ P=/usr/lib/nixbox/proc/sys/kernel; mkdir -p $P
 [ -s /etc/hostname ] || echo galaxy-a31 > /etc/hostname
 uname -r > $P/osrelease; head -1 /etc/hostname > $P/hostname; echo "Linux version $(uname -r) (NixBox CLI: the phone's kernel)" > /usr/lib/nixbox/proc/version
 [ -e /etc/ld.so.cache ] || ldconfig 2>/dev/null
+/usr/lib/nixbox/sysusers /
 [ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id 2>/dev/null
+# pacman's keyring: made on the phone at the first start, so that no two installs share the same local signing key
+if [ ! -s /etc/pacman.d/gnupg/trustdb.gpg ]; then
+    { pacman-key --init && pacman-key --populate archlinuxarm; gpgconf --homedir /etc/pacman.d/gnupg --kill gpg-agent; } >> $L/init.log 2>&1 || echo "init: pacman-key failed" >> $L/init.log
+fi
 # services marked to start with the system (nbsv enable NAME)
 touch /run/nixbox/ready
 for s in /etc/nixbox/sv/*/; do

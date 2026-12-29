@@ -1,0 +1,37 @@
+#!/bin/bash
+# A small stand-in for systemd-sysusers: makes the users and groups that packages declare in sysusers.d (alpm for pacman, dbus, git,
+# uuidd ...). Arch's packages rely on systemd for this; NixBox CLI has no systemd. Handles the lines u, u!, g and m; adds only what is
+# missing and never changes an existing entry. Runs at build time (finish.sh), at every start (init) and after `pkg i`.
+#   sysusers [ROOT]   (default /)
+R=${1:-/}; E=$R/etc
+shopt -s nullglob
+files=("$R"/usr/lib/sysusers.d/*.conf "$R"/etc/sysusers.d/*.conf "$R"/home/nixbox/.local/pkg/usr/lib/sysusers.d/*.conf)
+[ ${#files[@]} -gt 0 ] || exit 0
+touch "$E/passwd" "$E/group" "$E/shadow" "$E/gshadow"
+has_user() { grep -q "^$1:" "$E/passwd"; }
+has_group() { grep -q "^$1:" "$E/group"; }
+gid_of() { awk -F: -v n="$1" '$1 == n { print $3 }' "$E/group"; }
+free_id() {     # the highest free system id below 1000, in both files
+    local i; for ((i = 999; i > 100; i--)); do cut -d: -f3 "$E/passwd" "$E/group" | grep -qx "$i" || { echo $i; return; }; done
+}
+add_group() { local n=$1 id=$2; has_group "$n" && return; { [ "$id" = - ] || cut -d: -f3 "$E/group" | grep -qx "$id"; } && id=$(free_id)
+    echo "$n:x:$id:" >> "$E/group"; echo "$n:!*::" >> "$E/gshadow"; }
+set -f
+while IFS= read -r l; do
+    l=${l%%#*}; [[ $l =~ [^[:space:]] ]] || continue
+    eval "f=($l)" 2>/dev/null || continue      # fields, with "quoted text" kept together
+    t=${f[0]} n=${f[1]} id=${f[2]:--} gecos=${f[3]:--} home=${f[4]:--} shell=${f[5]:--}
+    case $t in
+    g) add_group "$n" "$id";;
+    u|u!) has_user "$n" && continue
+        uid=${id%%:*}; gid=; [[ $id == *:* ]] && gid=${id#*:}
+        if [ "$uid" = - ] || cut -d: -f3 "$E/passwd" | grep -qx "$uid"; then uid=$(free_id); fi
+        if [ -z "$gid" ]; then has_group "$n" || { if cut -d: -f3 "$E/group" | grep -qx "$uid"; then add_group "$n" -; else add_group "$n" "$uid"; fi; }; gid=$(gid_of "$n"); fi
+        [[ $gid =~ ^[0-9]+$ ]] || gid=$(gid_of "$gid")
+        [ "$gecos" = - ] && gecos=; [ "$home" = - ] && home=/; [ "$shell" = - ] && shell=/usr/bin/nologin
+        echo "$n:x:$uid:$gid:$gecos:$home:$shell" >> "$E/passwd"; echo "$n:!*:20000::::::" >> "$E/shadow";;
+    m) has_group "$id" || add_group "$id" -
+        grep -qE "^$id:[^:]*:[^:]*:(.*,)?$n(,|$)" "$E/group" || sed -i -E "s/^($id:[^:]*:[^:]*:)(.+)$/\1\2,$n/; s/^($id:[^:]*:[^:]*:)$/\1$n/" "$E/group";;
+    esac
+done < <(cat "${files[@]}")
+exit 0

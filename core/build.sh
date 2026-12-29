@@ -18,8 +18,10 @@ if [ ! -e "$Z/build/single_file_libs/zstddeclib.c" ]; then
     (cd "$Z/build/single_file_libs" && python3 combine.py -r ../../lib -x legacy/zstd_legacy.h -o zstddeclib.c zstddeclib-in.c)
 fi
 LD=lld; LLD=$($CC -print-prog-name=ld.lld); [ -x "$LLD" ] || command -v ld.lld >/dev/null || { echo "build.sh: needs lld" >&2; exit 1; }
-# Cortex-A55 code runs on both clusters of the Helio P65 (2x A75 + 6x A55, ARMv8.2-A) and on any ARMv8.2 phone; no SVE.
-CPU=${NIX_CPU:--mcpu=cortex-a55}
+# Tuned for the Helio P65 (2x Cortex-A75 + 6x Cortex-A55): instruction scheduling for the A55, which both clusters run well.
+# The instruction set stays ARMv8.0: -mcpu=cortex-a55 lets clang put ARMv8.1+ instructions (LSE atomics) into the code, which
+# end in SIGILL on Cortex-A53 phones (seen in tests/kernel414 on an ARMv8.0 CPU: "Illegal instruction"). NIX_CPU overrides.
+CPU=${NIX_CPU:--march=armv8-a -mtune=cortex-a55}
 C=($CC --target=aarch64-linux-gnu -O2 $CPU -mno-outline-atomics -ffreestanding -fno-stack-protector -fno-pic -fno-builtin-memcpy -fno-builtin-memset -Wall -Wno-misleading-indentation -Wno-bitwise-op-parentheses -Wno-unused-value -Wno-logical-op-parentheses -Wno-parentheses -Wno-dangling-else -Wno-empty-body \
   -fno-asynchronous-unwind-tables -nostdinc -isystem shim -isystem "$($CC -print-resource-dir)/include" -isystem "$U/uapi" -isystem "$U/uapi/asm-arm64" -isystem "$U/android/uapi" \
   -nostdlib -static -fuse-ld=$LD -Wl,-T,link.ld -Wl,-z,max-page-size=4096 -Wl,-z,norelro -Wl,--build-id=none -s)
