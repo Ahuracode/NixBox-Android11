@@ -100,7 +100,7 @@ bash "$S" "$R" 2>/dev/null
 
 # 9 sysv semaphores and message queues, in a root of their own (the host's libc, linked statically)
 mkdir -p "$T/ipcroot/dev/shm"
-if $CC -O2 -static "$(dirname "$0")/sysv-ipc.c" -o "$T/ipcroot/ipc" 2>"$T/e"; then
+if $CC -O2 -static -pthread "$(dirname "$0")/sysv-ipc.c" -o "$T/ipcroot/ipc" 2>"$T/e"; then
     got=$(timeout 60 "$OUT/libnixbox.so" "$T/ipcroot" "$(id -u)" / /ipc 2>&1) && ok "9 sysv: semaphores and message queues ($got)" || bad "9 sysv" "$got"
 else bad "9 sysv" "cannot compile: $(head -c 200 "$T/e")"; fi
 

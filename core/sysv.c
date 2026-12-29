@@ -57,7 +57,7 @@ long sysv(int nr, const long *a) {
 
 // ---- System V semaphores and message queues ----
 // Android's filter forbids them (semget, semop, msgget ... answer ENOSYS without NixBox). Each set or queue is a small file in /dev/shm that every
-// process maps shared: a lock, a counter that changes with every change, and the values. A lock word holds the pid of its owner, so that a
+// process maps shared: a lock, a counter that changes with every change, and the values. A lock word holds the thread id of its owner, so that a
 // lock left by a killed process is taken over. A call that has to wait does not wait here, inside the signal handler with all signals blocked:
 // it waits on the counter after the handler, with the program's own signal mask (so ^C ends it), and then runs again from the start.
 // Plain FUTEX_WAIT/FUTEX_WAKE on shared memory, ARMv8.0 exclusive loads/stores: all a 4.14 kernel and a Cortex-A55 have. SEM_UNDO is accepted
@@ -72,12 +72,11 @@ struct qrec { s64 type; u32 len, pad; };
 static long fx(u32 *w, int op, u32 v, const void *t) { return SC(__NR_futex, w, op, v, t, 0, 0); }
 static s64 seconds(void) { struct __kernel_timespec t; SC(__NR_clock_gettime, 0, &t); return t.tv_sec; }
 static void lk(u32 *l) {
-    u32 me = SC(__NR_getpid);
+    u32 me = SC(__NR_gettid);     // the thread: two threads of one program must not both get in
     for (;;) {
         u32 z = 0; if (__atomic_compare_exchange_n(l, &z, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
-        if (z == me) return;                                    // a thread of ours, or a pid used again: ours
         struct __kernel_timespec t = { 0, 20000000 }; fx(l, FUTEX_WAIT, z, &t);
-        if (SC(__NR_kill, z, 0) == -ESRCH) __atomic_compare_exchange_n(l, &z, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);   // its owner died
+        if (SC(__NR_kill, z, 0) == -ESRCH) __atomic_compare_exchange_n(l, &z, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);   // its owner (a thread id; kill takes those too) died
     }
 }
 static void unlk(u32 *l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); fx(l, FUTEX_WAKE, 0x7fffffff, 0); }

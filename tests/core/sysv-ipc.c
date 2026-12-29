@@ -10,10 +10,16 @@
 #include <sys/sem.h>
 #include <sys/msg.h>
 #include <sys/wait.h>
+#include <sys/shm.h>
+#include <pthread.h>
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 static void on_alarm(int s) { (void)s; }
+// a semaphore as a mutex around a counter in shared memory: processes and threads at once; any lost update shows
+static int mx; static volatile long *counter;
+static void bump(int n) { struct sembuf p = { 0, -1, 0 }, v = { 0, 1, 0 }; for (int i = 0; i < n; i++) { semop(mx, &p, 1); long c = *counter; for (volatile int k = 0; k < 20; k++) { } *counter = c + 1; semop(mx, &v, 1); } }
+static void *thread_bump(void *x) { bump((int)(long)x); return 0; }
 int main(void) {
     // semaphores
     int s = semget(IPC_PRIVATE, 2, IPC_CREAT | 0600); CHECK(s >= 0, "semget %d", errno);
@@ -52,5 +58,12 @@ int main(void) {
     c = fork(); if (!c) { usleep(300000); msgrcv(q, b, 8192, 0, 0); _exit(0); }
     t0 = now(); CHECK(msgsnd(q, b, 8192, 0) == 0 && now() - t0 > 0.2, "a full queue: msgsnd waits for room"); waitpid(c, 0, 0);
     CHECK(msgctl(q, IPC_RMID, 0) == 0 && msgsnd(q, &m, 4, 0) == -1, "rmid");
+    // stress: 4 processes with 3 threads each, 1500 rounds each
+    mx = semget(IPC_PRIVATE, 1, IPC_CREAT | 0600); semctl(mx, 0, SETVAL, 1);
+    int sh = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600); counter = shmat(sh, 0, 0); *counter = 0;
+    pid_t kids[4]; for (int k = 0; k < 4; k++) if (!(kids[k] = fork())) { pthread_t t[3]; for (int i = 0; i < 3; i++) pthread_create(&t[i], 0, thread_bump, (void *)1500L); for (int i = 0; i < 3; i++) pthread_join(t[i], 0); _exit(0); }
+    for (int k = 0; k < 4; k++) waitpid(kids[k], 0, 0);
+    CHECK(*counter == 4 * 3 * 1500, "stress: %ld of %d increments", *counter, 4 * 3 * 1500);
+    semctl(mx, 0, IPC_RMID); shmdt((void *)counter); shmctl(sh, IPC_RMID, 0);
     printf("%s\n", fails ? "sysv: FAILED" : "sysv: all passed"); return fails != 0;
 }
