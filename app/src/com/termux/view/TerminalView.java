@@ -8,6 +8,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Typeface;
 import android.os.Build;
+import android.os.SystemClock;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -32,7 +33,9 @@ import android.widget.Scroller;
 
 
 import com.termux.terminal.KeyHandler;
+import com.termux.terminal.TerminalBuffer;
 import com.termux.terminal.TerminalEmulator;
+import com.termux.terminal.TerminalRow;
 import com.termux.terminal.TerminalSession;
 import com.termux.view.textselection.TextSelectionCursorController;
 
@@ -57,8 +60,14 @@ public final class TerminalView extends View {
     private TerminalCursorBlinkerRunnable mTerminalCursorBlinkerRunnable;
     private int mTerminalCursorBlinkerRate;
     private boolean mCursorInvisibleIgnoreOnce;
+    /** If the activity asked for the cursor blinker, which then only runs while the cursor blinks. */
+    private boolean mTerminalCursorBlinkerWanted;
+    /** If the cursor blinker runnable is currently scheduled on its handler. */
+    private boolean mTerminalCursorBlinkerScheduled;
     public static final int TERMINAL_CURSOR_BLINK_RATE_MIN = 100;
     public static final int TERMINAL_CURSOR_BLINK_RATE_MAX = 2000;
+    /** The rate used when an application requests a blinking cursor but the user did not enable blinking. */
+    public static final int TERMINAL_CURSOR_BLINK_RATE_DEFAULT = 500;
 
     /** The top row of text to display. Ranges from -activeTranscriptRows to 0. */
     int mTopRow;
@@ -435,6 +444,9 @@ public final class TerminalView extends View {
 
         mEmulator.clearScrollCounter();
 
+        // An application may have requested a blinking cursor while the blinker was idle.
+        updateTerminalCursorBlinker();
+
         invalidate();
         if (mAccessibilityEnabled) setContentDescription(getText());
     }
@@ -478,12 +490,13 @@ public final class TerminalView extends View {
      * @return Array with the column and row.
      */
     public int[] getColumnAndRow(MotionEvent event, boolean relativeToScroll) {
-        int column = (int) (event.getX() / mRenderer.mFontWidth);
         int row = (int) ((event.getY() - mRenderer.mFontLineSpacingAndAscent) / mRenderer.mFontLineSpacing);
+        int logicalRow = row;
         if (relativeToScroll) {
-            row += mTopRow;
+            logicalRow += mTopRow;
         }
-        return new int[] { column, row };
+        int column = mRenderer.translateXToLogicalColumn(mEmulator, event.getX(), logicalRow);
+        return new int[] { column, logicalRow };
     }
 
     /** Send a single mouse event code to the terminal. */
@@ -840,10 +853,181 @@ public final class TerminalView extends View {
             mEmulator.setCursorBlinkState(true);
 
         TerminalEmulator term = mTermSession.getEmulator();
+        if (keyMod == 0 && (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
+                && term != null && !term.isAlternateBufferActive()) {
+            int visualDir = (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) ? -1 : 1;
+            int stepDelta = resolveVisualArrowSteps(term, visualDir);
+            if (stepDelta != ARROW_STEP_FALLBACK) {
+                if (stepDelta == 0) return true;
+                int stepKeyCode = (stepDelta > 0) ? KeyEvent.KEYCODE_DPAD_RIGHT : KeyEvent.KEYCODE_DPAD_LEFT;
+                String stepCode = KeyHandler.getCode(stepKeyCode, 0,
+                        term.isCursorKeysApplicationMode(), term.isKeypadApplicationMode());
+                if (stepCode != null) {
+                    int count = Math.abs(stepDelta);
+                    StringBuilder sb = new StringBuilder(stepCode.length() * count);
+                    for (int i = 0; i < count; i++) {
+                        sb.append(stepCode);
+                    }
+                    mTermSession.write(sb.toString());
+                    return true;
+                }
+            }
+        }
+
         String code = KeyHandler.getCode(keyCode, keyMod, term.isCursorKeysApplicationMode(), term.isKeypadApplicationMode());
         if (code == null) return false;
         mTermSession.write(code);
         return true;
+    }
+
+    static final int ARROW_STEP_FALLBACK = Integer.MIN_VALUE;
+
+    static int resolveVisualArrowSteps(TerminalEmulator term, int visualDir) {
+        if (term == null || visualDir == 0) return ARROW_STEP_FALLBACK;
+        final int columns = term.mColumns;
+        final int cursorRow = term.getCursorRow();
+        final int cursorCol = term.getCursorCol();
+        if (columns <= 0 || cursorCol < 0 || cursorCol >= columns) return ARROW_STEP_FALLBACK;
+
+        TerminalBuffer screen = term.getScreen();
+        if (screen == null) return ARROW_STEP_FALLBACK;
+        int inheritedCtx = BidiLayout.resolveInheritedContext(screen, cursorRow, columns);
+        byte paragraphDir = (byte) (inheritedCtx & BidiLayout.INHERITED_DIR_MASK);
+        boolean inheritedPrompt = (inheritedCtx & BidiLayout.INHERITED_PROMPT_FLAG) != 0;
+        TerminalRow rowObject = screen.allocateFullLineIfNecessary(screen.externalToInternalRow(cursorRow));
+        if (rowObject == null || (!rowObject.mMayContainRtlOrBidi && paragraphDir != BidiLayout.DIR_RTL)) {
+            return ARROW_STEP_FALLBACK;
+        }
+        BidiLayout layout = BidiLayout.build(rowObject, columns, cursorCol, false,
+                -1, -1, -1, -1, cursorRow, false, paragraphDir, inheritedPrompt);
+        return resolveVisualArrowSteps(layout, cursorCol, columns, visualDir, term.isAlternateBufferActive());
+    }
+
+    /** Backward-compatible main-buffer entry point for visual Left/Right arrow navigation. */
+    static int resolveVisualArrowSteps(BidiLayout layout, int cursorCol, int columns, int visualDir) {
+        return resolveVisualArrowSteps(layout, cursorCol, columns, visualDir, false);
+    }
+
+    /**
+     * Computes signed horizontal cursor steps to move one visual cell left ({@code visualDir < 0})
+     * or right ({@code visualDir > 0}) across BiDi-reordered Arabic and mixed LTR/RTL text.
+     *
+     * @return positive for rightward key repeats, negative for leftward key repeats, {@code 0} to
+     * consume a visual boundary press cleanly, or {@link #ARROW_STEP_FALLBACK} for default behavior.
+     */
+    static int resolveVisualArrowSteps(BidiLayout layout, int cursorCol, int columns,
+                                       int visualDir, boolean altBuffer) {
+        boolean rightAlignedBidi = TerminalRenderer.shouldRightAlignBidi(layout, altBuffer);
+        if (layout == null || (layout.isIdentity && !rightAlignedBidi) || visualDir == 0 || columns <= 0) {
+            return ARROW_STEP_FALLBACK;
+        }
+        if (cursorCol < 0 || cursorCol >= columns) {
+            return ARROW_STEP_FALLBACK;
+        }
+
+        int activeLen = layout.trimmedActiveLength;
+        if (rightAlignedBidi && activeLen > 0 && cursorCol <= activeLen) {
+            int targetLogical;
+            if (cursorCol == activeLen) {
+                if (visualDir < 0) return 0; // Already at leftmost visual end (EOL) of RTL line.
+                int tv = 0;
+                while (tv < activeLen
+                        && layout.visualCells[tv].displayWidth == 0
+                        && layout.visualCells[tv].codePoint == 0) {
+                    tv++;
+                }
+                if (tv >= activeLen) return 0;
+                targetLogical = layout.visualToLogical[tv];
+            } else {
+                int curVis = layout.logicalToVisual[cursorCol];
+                int tv = curVis + visualDir;
+                while (tv >= 0 && tv < activeLen
+                        && layout.visualCells[tv].displayWidth == 0
+                        && layout.visualCells[tv].codePoint == 0) {
+                    tv += visualDir;
+                }
+                if (tv < 0) {
+                    // Stepping left off the leftmost RTL character lands at EOL insertion point.
+                    targetLogical = activeLen;
+                } else if (tv >= activeLen) {
+                    // Already at rightmost start of the RTL line.
+                    return 0;
+                } else {
+                    targetLogical = layout.visualToLogical[tv];
+                }
+            }
+            if (targetLogical == cursorCol) return 0;
+            return countLogicalCellSteps(layout, cursorCol, targetLogical, columns);
+        }
+
+        // Preserve standard rightward behavior past active text (e.g., shell autosuggestions or EOL bell).
+        if (cursorCol >= activeLen && visualDir > 0) {
+            return ARROW_STEP_FALLBACK;
+        }
+
+        int curVis = layout.logicalToVisual[cursorCol];
+        int targetVis = curVis + visualDir;
+        while (targetVis >= 0 && targetVis < columns
+                && layout.visualCells[targetVis].displayWidth == 0
+                && layout.visualCells[targetVis].codePoint == 0) {
+            targetVis += visualDir;
+        }
+
+        if (targetVis < 0) {
+            // At visual col 0 of a BiDi row: stay put rather than stepping backward into RTL text.
+            return 0;
+        }
+        if (targetVis >= columns) {
+            return ARROW_STEP_FALLBACK;
+        }
+
+        int targetLogical = layout.visualToLogical[targetVis];
+        if (layout.promptPrefixLength > 0 && cursorCol >= layout.promptPrefixLength
+                && targetLogical < layout.promptPrefixLength) {
+            // Do not cross leftward into a read-only shell prompt where readline would clamp and bounce.
+            return 0;
+        }
+        if (targetLogical == cursorCol) {
+            return 0;
+        }
+
+        return countLogicalCellSteps(layout, cursorCol, targetLogical, columns);
+    }
+
+    private static int countLogicalCellSteps(BidiLayout layout, int cursorCol, int targetLogical, int columns) {
+        int lo = Math.min(cursorCol, targetLogical);
+        int hi = Math.max(cursorCol, targetLogical);
+        int steps = 0;
+        for (int c = lo; c < hi; c++) {
+            BidiLayout.LogicalCell cell = layout.visualCells[layout.logicalToVisual[c]];
+            if (!(cell.displayWidth == 0 && cell.codePoint == 0)) {
+                steps++;
+            }
+        }
+        if (steps <= 0 || steps > columns) {
+            return ARROW_STEP_FALLBACK;
+        }
+        return (targetLogical > cursorCol) ? steps : -steps;
+    }
+
+    public boolean handleKeyCodeAction(int keyCode, int keyMod) {
+        boolean shiftDown = (keyMod & KeyHandler.KEYMOD_SHIFT) != 0;
+
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_PAGE_UP:
+            case KeyEvent.KEYCODE_PAGE_DOWN:
+                // shift+page_up and shift+page_down should scroll scrollback history instead of
+                // scrolling command history or changing pages
+                if (shiftDown) {
+                    long time = SystemClock.uptimeMillis();
+                    MotionEvent motionEvent = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, 0, 0, 0);
+                    doScroll(motionEvent, keyCode == KeyEvent.KEYCODE_PAGE_UP ? -mEmulator.mRows : mEmulator.mRows);
+                    motionEvent.recycle();
+                    return true;
+                }
+        }
+
+       return false;
     }
 
     /**
@@ -934,7 +1118,11 @@ public final class TerminalView extends View {
     }
 
     public int getCursorX(float x) {
-        return (int) (x / mRenderer.mFontWidth);
+        return getCursorX(x, mEmulator.getCursorRow());
+    }
+
+    public int getCursorX(float x, int row) {
+        return mRenderer.translateXToLogicalColumn(mEmulator, x, row);
     }
 
     public int getCursorY(float y) {
@@ -942,10 +1130,14 @@ public final class TerminalView extends View {
     }
 
     public int getPointX(int cx) {
-        if (cx > mEmulator.mColumns) {
-            cx = mEmulator.mColumns;
+        return getPointX(cx, mEmulator.getCursorRow());
+    }
+
+    public int getPointX(int cx, int cy) {
+        if (cx >= mEmulator.mColumns) {
+            return Math.round(mEmulator.mColumns * mRenderer.mFontWidth);
         }
-        return Math.round(cx * mRenderer.mFontWidth);
+        return Math.round(mRenderer.getLogicalColumnLeftX(mEmulator, cx, cy));
     }
 
     public int getPointY(int cy) {
@@ -1079,37 +1271,64 @@ public final class TerminalView extends View {
     public synchronized void setTerminalCursorBlinkerState(boolean start, boolean startOnlyIfCursorEnabled) {
         // Stop any existing cursor blinker callbacks
         stopTerminalCursorBlinker();
+        mTerminalCursorBlinkerWanted = false;
 
         if (mEmulator == null) return;
 
         mEmulator.setCursorBlinkingEnabled(false);
+        // A stopped blinker must never leave the cursor hidden.
+        mEmulator.setCursorBlinkState(true);
 
         if (start) {
-            // If cursor blinker is not enabled or is not valid
-            if (mTerminalCursorBlinkerRate < TERMINAL_CURSOR_BLINK_RATE_MIN || mTerminalCursorBlinkerRate > TERMINAL_CURSOR_BLINK_RATE_MAX)
-                return;
+            // The user setting only decides if the cursor blinks by default. An application
+            // can still request blinking, which then uses the default rate.
+            final boolean userBlinkRateValid = mTerminalCursorBlinkerRate >= TERMINAL_CURSOR_BLINK_RATE_MIN && mTerminalCursorBlinkerRate <= TERMINAL_CURSOR_BLINK_RATE_MAX;
+
             // If cursor blinder is to be started only if cursor is enabled
-            else if (startOnlyIfCursorEnabled && ! mEmulator.isCursorEnabled()) {
+            if (startOnlyIfCursorEnabled && ! mEmulator.isCursorEnabled()) {
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED)
                     mClient.logVerbose(LOG_TAG, "Ignoring call to start cursor blinker since cursor is not enabled");
                 return;
             }
 
-            // Start cursor blinker runnable
-            if (TERMINAL_VIEW_KEY_LOGGING_ENABLED)
-                mClient.logVerbose(LOG_TAG, "Starting cursor blinker with the blink rate " + mTerminalCursorBlinkerRate);
-            if (mTerminalCursorBlinkerHandler == null)
-                mTerminalCursorBlinkerHandler = new Handler(Looper.getMainLooper());
-            mTerminalCursorBlinkerRunnable = new TerminalCursorBlinkerRunnable(mEmulator, mTerminalCursorBlinkerRate);
-            mEmulator.setCursorBlinkingEnabled(true);
-            mTerminalCursorBlinkerRunnable.run();
+            // The blinker itself only runs while the cursor blinks, see the method updateTerminalCursorBlinker.
+            mTerminalCursorBlinkerWanted = true;
+            mEmulator.setCursorBlinkingEnabled(userBlinkRateValid);
+            updateTerminalCursorBlinker();
         }
+    }
+
+    /** The configured rate when it is valid, otherwise the default rate for app requested blinking. */
+    static int resolveCursorBlinkRate(int configuredRate) {
+        return configuredRate >= TERMINAL_CURSOR_BLINK_RATE_MIN && configuredRate <= TERMINAL_CURSOR_BLINK_RATE_MAX
+            ? configuredRate : TERMINAL_CURSOR_BLINK_RATE_DEFAULT;
+    }
+
+    /**
+     * Start the cursor blinker if the activity asked for it and the cursor blinks, either because
+     * of the user setting or because an application requested it. While the cursor is steady the
+     * blinker does not run, so that it does not wake up the device for nothing.
+     * Called when the screen is updated, since that is when an application can change the blink mode.
+     */
+    private void updateTerminalCursorBlinker() {
+        if (!mTerminalCursorBlinkerWanted || mTerminalCursorBlinkerScheduled || mEmulator == null) return;
+        if (!mEmulator.isCursorEnabled() || !mEmulator.isCursorBlinking()) return;
+
+        final int blinkRate = resolveCursorBlinkRate(mTerminalCursorBlinkerRate);
+
+        if (TERMINAL_VIEW_KEY_LOGGING_ENABLED)
+            mClient.logVerbose(LOG_TAG, "Starting cursor blinker with the blink rate " + blinkRate);
+        if (mTerminalCursorBlinkerHandler == null)
+            mTerminalCursorBlinkerHandler = new Handler(Looper.getMainLooper());
+        mTerminalCursorBlinkerRunnable = new TerminalCursorBlinkerRunnable(mEmulator, blinkRate);
+        mTerminalCursorBlinkerRunnable.run();
     }
 
     /**
      * Cancel the terminal cursor blinker callbacks
      */
     private void stopTerminalCursorBlinker() {
+        mTerminalCursorBlinkerScheduled = false;
         if (mTerminalCursorBlinkerHandler != null && mTerminalCursorBlinkerRunnable != null) {
             if (TERMINAL_VIEW_KEY_LOGGING_ENABLED)
                 mClient.logVerbose(LOG_TAG, "Stopping cursor blinker");
@@ -1135,20 +1354,31 @@ public final class TerminalView extends View {
         }
 
         public void run() {
+            mTerminalCursorBlinkerScheduled = false;
+            boolean blinking = false;
             try {
                 if (mEmulator != null) {
-                    // Toggle the blink state and then invalidate() the view so
-                    // that onDraw() is called, which then calls TerminalRenderer.render()
-                    // which checks with TerminalEmulator.shouldCursorBeVisible() to decide whether
-                    // to draw the cursor or not
-                    mCursorVisible = !mCursorVisible;
-                    //mClient.logVerbose(LOG_TAG, "Toggling cursor blink state to " + mCursorVisible);
-                    mEmulator.setCursorBlinkState(mCursorVisible);
+                    blinking = mEmulator.isCursorBlinking() && mEmulator.isCursorEnabled();
+                    if (blinking) {
+                        // Toggle the blink state and then invalidate the view so
+                        // that onDraw is called, which then calls TerminalRenderer.render
+                        // which checks with TerminalEmulator.shouldCursorBeVisible to decide whether
+                        // to draw the cursor or not
+                        mCursorVisible = !mCursorVisible;
+                        mEmulator.setCursorBlinkState(mCursorVisible);
+                    } else {
+                        // The cursor is steady now, so leave it visible and stop waking up
+                        // until updateTerminalCursorBlinker starts the blinker again.
+                        mEmulator.setCursorBlinkState(true);
+                    }
                     invalidate();
                 }
             } finally {
-                // Recall the Runnable after mBlinkRate milliseconds to toggle the blink state
-                mTerminalCursorBlinkerHandler.postDelayed(this, mBlinkRate);
+                if (blinking) {
+                    // Recall the Runnable after mBlinkRate milliseconds to toggle the blink state
+                    mTerminalCursorBlinkerScheduled = true;
+                    mTerminalCursorBlinkerHandler.postDelayed(this, mBlinkRate);
+                }
             }
         }
     }

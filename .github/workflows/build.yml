@@ -109,6 +109,8 @@ jobs:
           ./app/build.sh
       - name: app logic on the JVM (keys, links, find)
         run: tests/app/run-jvm.sh "$ANDROID_HOME/platforms/$(ls $ANDROID_HOME/platforms | sort -V | tail -1)/android.jar"
+      - name: Persian/Arabic renderer (JUnit, from Termux PR 5179)
+        run: tests/app/run-bidi.sh "$ANDROID_HOME/platforms/$(ls $ANDROID_HOME/platforms | sort -V | tail -1)/android.jar"
       - name: Android 11 API check
         run: python3 tests/api30-check.py work/build/apk/classes "$ANDROID_HOME/platforms/$(ls $ANDROID_HOME/platforms | sort -V | tail -1)/data/api-versions.xml"
       - name: manifest

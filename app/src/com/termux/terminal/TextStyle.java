@@ -87,4 +87,10 @@ public final class TextStyle {
         return (int) (style & 0b11111111111);
     }
 
+
+    // NixBox: no sixel or other terminal images (NixBox CLI draws text only); the BiDi renderer from Termux asks for them
+    public static boolean isTerminalBitmap(long style) { return false; }
+    public static int getTerminalBitmapNum(long style) { return 0; }
+    public static int getTerminalBitmapX(long style) { return 0; }
+    public static int getTerminalBitmapY(long style) { return 0; }
 }

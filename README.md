@@ -8,7 +8,7 @@
 This is a CLI-only edition of NixBox for the Samsung Galaxy A31 (SM-A315F, MediaTek Helio P65 / MT6768, Android 11, Linux 4.14).
 It keeps NixBox's native engine: Linux programs run directly on the CPU as ordinary processes of the app, and the few system calls
 Android forbids are caught with seccomp and answered inside the process. Everything graphical is gone: X11, Wayland, the X driver,
-Aurora, browsers, Mesa, VirGL, Turnip, Zink, Vulkan, cameras, sound, clipboard bridge. The app is a text terminal.
+Aurora, browsers, Mesa, VirGL, Turnip, Zink, Vulkan, cameras, sound. The app is a text terminal; a small bridge reaches Android's clipboard, links, share sheet, notifications and battery.
 
 ```
 NixBox CLI
@@ -48,7 +48,12 @@ The app id is `org.nixbox.cli.a31`, so it installs beside upstream NixBox.
 | `nbsv list`, `nbsv start sshd`, `nbsv enable sshd` | services (the service manager that replaces systemd) |
 | `nbsv run NAME -- COMMAND` | a supervised background program; `nbsv log NAME`, `nbsv stop NAME` |
 | `+` / long press on a tab | new terminal session / close it |
-| `⋮` | paste, compatibility report, storage used (measured), updates, phone storage access, shut down |
+| `pkg mirror`, `pkg proxy socks5h://host:port` | the fastest Arch Linux ARM mirrors from here; a proxy for pkg, curl, wget and git |
+| `echo hi \| clip-copy`, `clip-paste` | Android's clipboard (paste while NixBox is on screen) |
+| `open URL\|FILE`, `share FILE`, `notify TITLE TEXT`, `battery` | the phone's browser or viewer, share sheet, a notification, the battery |
+| `⋮` | paste, find in output, settings (colours, font, Persian text, tmux, extra keys), logs (view, share), keep running, battery exemption, back up / restore home, install Linux from a file, compatibility report, storage used, updates, shut down |
+| tap a link; Ctrl+Shift+V/C/T/W/F, Ctrl+Tab | opens it; with a hardware keyboard: paste, copy, new tab, close tab, find, next tab |
+| `~/.config/nixbox/keys` | the row of extra keys, one `LABEL SEQUENCE` a line (Settings > Edit the extra keys) |
 
 The user is `nixbox`, password `nixbox`; `sudo` asks for none. sshd listens on 127.0.0.1:8022 only and is off until you start it.
 **Change the password (`passwd`) before you open SSH to a network.**

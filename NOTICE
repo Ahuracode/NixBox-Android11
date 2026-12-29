@@ -34,3 +34,10 @@ Third-party code in this repository
   and Zstandard (BSD-3-Clause or GPL-2.0); libunpack.so contains zstd's decompressor (BSD-3-Clause).
 - The root file system (rootfs-cli.tar.zst, built by rootfs/) consists of Arch Linux ARM packages, each under its own license;
   their license texts are in /usr/share/licenses inside it.
+
+The right-to-left (BiDi) and Arabic/Persian shaping of the terminal (app/src/com/termux/view/BidiLayout.java, TerminalRenderer.java and
+the BiDi parts of TerminalView, TerminalEmulator, TerminalRow and the text selection), and the tests in tests/app/bidi/, come from the
+Termux pull request #5179 by muslim-kh09 (https://github.com/termux/termux-app/pull/5179, commit 881d67b, Apache License 2.0, like the
+rest of Termux's terminal-view and terminal-emulator), adapted to NixBox: no sixel images, NixBox's TerminalEmulator constructor, an
+on/off setting. Reviewed before use (2026-12-29): no network, file, process, reflection or dynamic-code use; no hidden Unicode controls;
+the only new reply to programs is the standard DECRQSS answer for the cursor style.

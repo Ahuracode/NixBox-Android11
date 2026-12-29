@@ -481,6 +481,7 @@ public final class TerminalBuffer {
                 }
                 line.mStyle[x] = TextStyle.encode(foreColor, backColor, effect);
             }
+            line.invalidateBidiLayout();
         }
     }
 
@@ -494,4 +495,10 @@ public final class TerminalBuffer {
         mActiveTranscriptRows = 0;
     }
 
+
+    // NixBox: no terminal images (see TextStyle.isTerminalBitmap)
+    public TerminalBitmap getTerminalBitmap(long style) { return null; }
+    public android.graphics.Bitmap getSixelBitmap(long style) { return null; }
+    public android.graphics.Rect getSixelRect(long style) { return null; }
+    public void setSixelRect(long style, TerminalBitmap b, android.graphics.Rect r) { }
 }

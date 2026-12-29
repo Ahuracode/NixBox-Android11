@@ -235,6 +235,12 @@ public final class TerminalEmulator {
      */
     private boolean mCursorBlinkState;
 
+    /** Blink mode requested by DECSCUSR, null when the app has not requested one. */
+    private Boolean mCursorBlinkRequested;
+
+    /** Set when an application chose the cursor style, so a new client must not reset it. */
+    private boolean mCursorStyleRequested;
+
     /**
      * Current foreground and background colors. Can either be a color index in [0,259] or a truecolor (24-bit) value.
      * For a 24-bit value the top byte (0xff000000) is set.
@@ -325,7 +331,8 @@ public final class TerminalEmulator {
 
     public void updateTerminalSessionClient(TerminalSessionClient client) {
         mClient = client;
-        setCursorStyle();
+        // A new client only changes the default, not a style chosen by the application.
+        if (!mCursorStyleRequested) setCursorStyle();
         setCursorBlinkState(true);
     }
 
@@ -429,11 +436,17 @@ public final class TerminalEmulator {
             mCursorStyle = cursorStyle;
     }
 
+    /** Apply a cursor style requested by DECSCUSR together with its blink mode. */
+    private void applyCursorStyle(int style, boolean blinking) {
+        mCursorStyle = style;
+        mCursorStyleRequested = true;
+        mCursorBlinkRequested = blinking;
+        mCursorBlinkState = true;
+    }
+
     public boolean isReverseVideo() {
         return isDecsetInternalBitSet(DECSET_BIT_REVERSE_VIDEO);
     }
-
-
 
     public boolean isCursorEnabled() {
         return isDecsetInternalBitSet(DECSET_BIT_CURSOR_ENABLED);
@@ -442,7 +455,15 @@ public final class TerminalEmulator {
         if (!isCursorEnabled())
             return false;
         else
-            return mCursorBlinkingEnabled ? mCursorBlinkState : true;
+            return isCursorBlinking() ? mCursorBlinkState : true;
+    }
+
+    /**
+     * If the cursor should blink. A blink mode requested by an application with DECSCUSR or
+     * DECSET 12 takes priority over the setting of the user.
+     */
+    public boolean isCursorBlinking() {
+        return mCursorBlinkRequested != null ? mCursorBlinkRequested : mCursorBlinkingEnabled;
     }
 
     public void setCursorBlinkingEnabled(boolean cursorBlinkingEnabled) {
@@ -842,18 +863,31 @@ public final class TerminalEmulator {
                         switch (b) {
                             case 'q': // "${CSI}${STYLE} q" - set cursor style (http://www.vt100.net/docs/vt510-rm/DECSCUSR).
                                 switch (arg) {
-                                    case 0: // Blinking block.
-                                    case 1: // Blinking block.
-                                    case 2: // Steady block.
-                                        mCursorStyle = TERMINAL_CURSOR_STYLE_BLOCK;
+                                    case 0: // Back to the default style chosen by the user.
+                                        setCursorStyle();
+                                        mCursorStyleRequested = false;
+                                        mCursorBlinkRequested = null;
+                                        mCursorBlinkState = true;
                                         break;
-                                    case 3: // Blinking underline.
-                                    case 4: // Steady underline.
-                                        mCursorStyle = TERMINAL_CURSOR_STYLE_UNDERLINE;
+                                    case 1:
+                                        applyCursorStyle(TERMINAL_CURSOR_STYLE_BLOCK, true);
                                         break;
-                                    case 5: // Blinking bar (xterm addition).
-                                    case 6: // Steady bar (xterm addition).
-                                        mCursorStyle = TERMINAL_CURSOR_STYLE_BAR;
+                                    case 2:
+                                        applyCursorStyle(TERMINAL_CURSOR_STYLE_BLOCK, false);
+                                        break;
+                                    case 3:
+                                        applyCursorStyle(TERMINAL_CURSOR_STYLE_UNDERLINE, true);
+                                        break;
+                                    case 4:
+                                        applyCursorStyle(TERMINAL_CURSOR_STYLE_UNDERLINE, false);
+                                        break;
+                                    case 5:
+                                        applyCursorStyle(TERMINAL_CURSOR_STYLE_BAR, true);
+                                        break;
+                                    case 6:
+                                        applyCursorStyle(TERMINAL_CURSOR_STYLE_BAR, false);
+                                        break;
+                                    default:
                                         break;
                                 }
                                 break;
@@ -895,6 +929,11 @@ public final class TerminalEmulator {
                         // DECSCL, conformance level, http://www.vt100.net/docs/vt510-rm/DECSCL:
                         String csiString = "64;1\"p";
                         mSession.write("\033P1$r" + csiString + "\033\\");
+                    } else if (dcs.equals("$q q")) {
+                        // DECSCUSR, report the cursor style the same way as xterm.
+                        // Values 1 and 2 are block, 3 and 4 underline, 5 and 6 bar, odd values blink.
+                        int cursorStyleCode = mCursorStyle * 2 + (isCursorBlinking() ? 1 : 2);
+                        mSession.write("\033P1$r" + cursorStyleCode + " q\033\\");
                     } else {
                         finishSequenceAndLogError("Unrecognized DECRQSS string: '" + dcs + "'");
                     }
@@ -1129,7 +1168,11 @@ public final class TerminalEmulator {
             case 7: // Wrap-around bit, not specific action.
             case 8: // Auto-repeat Keys (DECARM). Do not implement.
             case 9: // X10 mouse reporting - outdated. Do not implement.
-            case 12: // Control cursor blinking - ignore.
+                break;
+            case 12: // Start or stop the blinking cursor, att610.
+                mCursorBlinkRequested = setting;
+                mCursorBlinkState = true;
+                break;
             case 25: // Hide/show cursor - no action needed, renderer will check with shouldCursorBeVisible().
                 if (mClient != null)
                     mClient.onTerminalCursorStateChange(setting);
@@ -1421,6 +1464,7 @@ public final class TerminalEmulator {
         state.mUseLineDrawingG0 = mUseLineDrawingG0;
         state.mUseLineDrawingG1 = mUseLineDrawingG1;
         state.mUseLineDrawingUsesG0 = mUseLineDrawingUsesG0;
+        state.mSavedAboutToAutoWrap = mAboutToAutoWrap;
     }
 
     /** DECRS restore cursor - http://www.vt100.net/docs/vt510-rm/DECRC. See {@link #saveCursor()}. */
@@ -1435,6 +1479,9 @@ public final class TerminalEmulator {
         mUseLineDrawingG0 = state.mUseLineDrawingG0;
         mUseLineDrawingG1 = state.mUseLineDrawingG1;
         mUseLineDrawingUsesG0 = state.mUseLineDrawingUsesG0;
+        // Must come after setCursorRowCol because that call clears the flag.
+        // It is only valid while the cursor is still in the last column.
+        mAboutToAutoWrap = state.mSavedAboutToAutoWrap && mCursorCol == mRightMargin - 1;
     }
 
     /** Following a CSI - Control Sequence Introducer, "\033[". {@link #ESC_CSI}. */
@@ -2415,6 +2462,9 @@ public final class TerminalEmulator {
     /** Reset terminal state so user can interact with it regardless of present state. */
     public void reset() {
         setCursorStyle();
+        mCursorBlinkRequested = null;
+        mCursorStyleRequested = false;
+        mCursorBlinkState = true;
         mArgIndex = 0;
         mContinueSequence = false;
         mEscapeState = ESC_NONE;
@@ -2432,6 +2482,7 @@ public final class TerminalEmulator {
 
         mSavedStateMain.mSavedCursorRow = mSavedStateMain.mSavedCursorCol = mSavedStateMain.mSavedEffect = mSavedStateMain.mSavedDecFlags = 0;
         mSavedStateAlt.mSavedCursorRow = mSavedStateAlt.mSavedCursorCol = mSavedStateAlt.mSavedEffect = mSavedStateAlt.mSavedDecFlags = 0;
+        mSavedStateMain.mSavedAboutToAutoWrap = mSavedStateAlt.mSavedAboutToAutoWrap = false;
         mCurrentDecSetFlags = 0;
         // Initial wrap-around is not accurate but makes terminal more useful, especially on a small screen:
         setDecsetinternalBit(DECSET_BIT_AUTOWRAP, true);
@@ -2481,8 +2532,9 @@ public final class TerminalEmulator {
     static final class SavedScreenState {
         /** Saved state of the cursor position, Used to implement the save/restore cursor position escape sequences. */
         int mSavedCursorRow, mSavedCursorCol;
-        int mSavedEffect, mSavedForeColor, mSavedBackColor;
+        int mSavedEffect, mSavedForeColor, mSavedBackColor, mSavedUnderlineColor;
         int mSavedDecFlags;
+        boolean mSavedAboutToAutoWrap;
         boolean mUseLineDrawingG0, mUseLineDrawingG1, mUseLineDrawingUsesG0 = true;
     }
 

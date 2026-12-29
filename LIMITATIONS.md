@@ -35,8 +35,8 @@ Written for the Samsung Galaxy A31 (SM-A315F, MT6768, Linux 4.14.186, Android 11
 
 - **Android 11's app seccomp filter** (zygote, from bionic android11-release) blocks 131 arm64 system calls. Those that programs use
   are answered in the process by NixBox's SIGSYS handler: the set*id family, setgroups, setfsuid/gid (emulated identities), accept
-  (→ accept4), chroot, mount family (EPERM), SysV shared memory (emulated with files in /dev/shm). **SysV semaphores and message
-  queues (`semget`, `semop`, `msgget`, ...) and POSIX message queues (`mq_*`) are blocked and not emulated: they answer ENOSYS.**
+  (→ accept4), chroot, mount family (EPERM), SysV shared memory, semaphores and message queues (emulated with files in /dev/shm; semaphores ignore SEM_UNDO, GETNCNT and
+  GETZCNT answer 0, msgrcv's MSG_COPY is ENOSYS). **POSIX message queues (`mq_*`) are blocked and not emulated: they answer ENOSYS.**
   `set_robust_list`, `rseq`, `pkey_*`, `io_uring`, `keyctl`, `bpf`, `kexec`, `swapon`, `reboot` etc. answer ENOSYS.
 - **No real root, no real users.** Every Linux process is a process of the app's single Android user (uid 10xxx). `root`, `nixbox`
   and `sudo` are identities NixBox reports to programs; files are owned by the app on the disk and shown with a fitting owner.
@@ -55,7 +55,7 @@ Written for the Samsung Galaxy A31 (SM-A315F, MT6768, Linux 4.14.186, Android 11
 
 ### This edition by design
 
-- **No GPU, no graphics, no desktop, no sound, no camera, no clipboard bridge.** GPU devices are not opened or passed through.
+- **No GPU, no graphics, no desktop, no sound, no camera.** The clipboard, links, files, notifications and the battery are reached through the bridge commands (clip-copy, clip-paste, open, share, notify, battery). GPU devices are not opened or passed through.
   Programs that need X11/Wayland/OpenGL/Vulkan will not run.
 - **No systemd.** Services run under `nbsv` (start/stop/status/enable, supervised background programs, logs). Unit files, socket
   activation, timers, `journalctl`, `loginctl`, user services, resource limits and sandboxing of systemd do not exist. A `systemctl`
@@ -85,3 +85,16 @@ Written for the Samsung Galaxy A31 (SM-A315F, MT6768, Linux 4.14.186, Android 11
 3. Does DEFEX/Knox react to processes that believe they changed their uid? (No real uid change happens.)
 4. Is the kernel's user address space 39-bit, and does the loader's fixed address 0x3000000000 (192 GB) fit? (It fits 39 bits.)
 5. Real speeds on the Helio P65 (unpack time, `pkg i` time, compile time), memory use and battery drain: not measured.
+
+## Bridge, settings and display (0.2.0)
+
+- **clip-paste** works only while NixBox is on screen: Android 10 and later give the clipboard only to the app in front. **open** and
+  **share** start another app only then too; otherwise they post a notification to tap.
+- **Persian and Arabic text** is laid out by Android (right to left, joined letters) span by span and fitted to the cells it takes in
+  the terminal. The cursor still moves through the text in the order it was written (logical order), as in other terminals; a span
+  with very wide or narrow letters is squeezed or centred. Not yet checked on the Galaxy A31 screen.
+- **tmux sessions** live as long as the app's process: when Android ends NixBox (or Shut down), they end with it. After a restart the
+  app opens as many tabs as before, with new shells.
+- **Keep running** holds a partial wake lock and a Wi-Fi lock; on Samsung, also take NixBox out of "Sleeping apps" (the menu shows how).
+- **Backup** is tar + zstd of /home/nixbox (with what pkg installed); **Restore** takes only the nixbox/ folder out of a backup. Before
+  Linux is replaced by an update, a backup goes to the app's own storage (Android/data/org.nixbox.cli.a31/files/backups, the last two).
