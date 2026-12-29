@@ -28,6 +28,7 @@
 #include <mipointer.h>
 #include <micmap.h>
 #include <damage.h>
+#include <xf86Cursor.h>
 #include <arm_neon.h>
 #include <dri3.h>
 #include <present.h>
@@ -35,6 +36,7 @@
 #include "proto.h"
 
 #define BUFS 4
+#define CUR 256               // the largest pointer, a multiple of 64; X draws a larger one itself
 #define PATHNAME "/run/nixbox/display"
 struct buf { int fd; char *map; size_t size; int busy; RegionRec stale; };
 static struct {
@@ -45,6 +47,7 @@ static struct {
     CreateScreenResourcesProcPtr CreateScreenResources; CloseScreenProcPtr CloseScreen; DestroyPixmapProcPtr DestroyPixmap;
     InputInfoPtr touch, pointer, keyboard;
     struct nb_msg in[64]; size_t got;
+    struct { int x, y, on; BoxRec box; RegionRec changed; uint32_t img[CUR * CUR]; } cur;     // the pointer; box: the part of img that is not empty
 } N = { .fd = -1 };
 
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000ull + t.tv_nsec / 1000; }
@@ -53,7 +56,7 @@ static uint64_t frame_us(void) { return 1000000000ull / (N.mhz > 0 ? N.mhz : 600
 // ---- The socket ----
 static void drop_buffers(void) { for (int i = 0; i < N.n; i++) { if (N.b[i].map) munmap(N.b[i].map, N.b[i].size); close(N.b[i].fd); RegionUninit(&N.b[i].stale); } memset(N.b, 0, sizeof N.b); N.n = 0; }
 static int take_screen(const struct nb_msg *m, const int *fds, int nfds) {
-    drop_buffers(); N.w = m->a; N.h = m->b; N.stride = m->c; N.mhz = m->e; N.next = 0;
+    drop_buffers(); RegionEmpty(&N.cur.changed); N.w = m->a; N.h = m->b; N.stride = m->c; N.mhz = m->e; N.next = 0;
     BoxRec all = { 0, 0, N.w, N.h };
     for (int i = 0; i < nfds; i++) {
         if (i >= BUFS) { close(fds[i]); continue; }
@@ -94,17 +97,32 @@ static void to_rgba(uint32_t *d, const uint32_t *s, int n) {
     }
     for (; n-- > 0; s++) *d++ = 0xff000000 | (*s & 0xff00) | (*s >> 16 & 0xff) | (*s & 0xff) << 16;
 }
+// The pointer is not part of X's picture: it is laid over each buffer. Drawn into the picture, X takes it out whenever something beneath it
+// changes and puts it back later, and the pictures shown in between have none: it flickered.
+static int cursor_box(BoxPtr b) {
+    if (!N.cur.on) return 0; *b = (BoxRec){ max(N.cur.x + N.cur.box.x1, 0), max(N.cur.y + N.cur.box.y1, 0), min(N.cur.x + N.cur.box.x2, N.w), min(N.cur.y + N.cur.box.y2, N.h) };
+    return b->x1 < b->x2 && b->y1 < b->y2;
+}
+static void cursor_changed(void) { BoxRec b; if (!cursor_box(&b)) return; RegionRec r; RegionInit(&r, &b, 1); RegionUnion(&N.cur.changed, &N.cur.changed, &r); RegionUninit(&r); arm(); }
+static void lay_cursor(const struct buf *b, const BoxRec *r) {      // r was just copied from X, so nothing is laid twice
+    BoxRec c; if (!cursor_box(&c)) return; int x1 = max(c.x1, r->x1), x2 = min(c.x2, r->x2), y2 = min(c.y2, r->y2);
+    for (int y = max(c.y1, r->y1); y < y2; y++) {
+        const uint8_t *s = (const uint8_t *)&N.cur.img[(y - N.cur.y) * CUR + x1 - N.cur.x]; uint8_t *d = (uint8_t *)b->map + (size_t)y * N.stride + x1 * 4;
+        for (int x = x1; x < x2; x++, s += 4, d += 4) if (s[3]) for (int k = 0; k < 3; k++) { int v = s[2 - k] + (d[k] * (255 - s[3]) + 127) / 255; d[k] = v > 255 ? 255 : v; }
+    }
+}
+static int changed(void) { return (N.damage && RegionNotEmpty(DamageRegion(N.damage))) || RegionNotEmpty(&N.cur.changed); }
 static void flush_screen(void) {
-    RegionPtr d = DamageRegion(N.damage); if (!RegionNotEmpty(d) || N.fd < 0) return;
+    if (!N.damage || !changed() || N.fd < 0) return; RegionPtr d = DamageRegion(N.damage);
     PixmapPtr p = N.screen->GetScreenPixmap(N.screen); if (p->drawable.width != N.w || p->drawable.height != N.h) return;
     int i = -1; for (int k = 0; k < N.n; k++) { int j = (N.next + k) % N.n; if (!N.b[j].busy && N.b[j].map) { i = j; break; } }
     if (i < 0) return;                       // all on their way to the screen; NB_FREE comes back here
-    for (int k = 0; k < N.n; k++) RegionUnion(&N.b[k].stale, &N.b[k].stale, d);
-    BoxRec e = *RegionExtents(d); DamageEmpty(N.damage);
+    for (int k = 0; k < N.n; k++) { RegionUnion(&N.b[k].stale, &N.b[k].stale, d); RegionUnion(&N.b[k].stale, &N.b[k].stale, &N.cur.changed); }
+    RegionUnion(&N.cur.changed, &N.cur.changed, d); BoxRec e = *RegionExtents(&N.cur.changed); RegionEmpty(&N.cur.changed); DamageEmpty(N.damage);
     struct buf *b = &N.b[i]; int n = RegionNumRects(&b->stale); BoxPtr r = RegionRects(&b->stale);
     sync_buf(b->fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE);
     const char *src = p->devPrivate.ptr; int ss = p->devKind;
-    for (; n--; r++) for (int y = r->y1; y < r->y2; y++) to_rgba((uint32_t *)(b->map + (size_t)y * N.stride) + r->x1, (const uint32_t *)(src + (size_t)y * ss) + r->x1, r->x2 - r->x1);
+    for (; n--; r++) { for (int y = r->y1; y < r->y2; y++) to_rgba((uint32_t *)(b->map + (size_t)y * N.stride) + r->x1, (const uint32_t *)(src + (size_t)y * ss) + r->x1, r->x2 - r->x1); lay_cursor(b, r); }
     sync_buf(b->fd, DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE);
     RegionEmpty(&b->stale); b->busy = 1; N.next = (i + 1) % N.n;
     struct nb_msg m = { NB_SHOW, i, e.x1, e.y1, e.x2 - e.x1, e.y2 - e.y1, now_us() }; if (write(N.fd, &m, sizeof m) != sizeof m) xf86Msg(X_WARNING, "nixbox: the app does not read\n");
@@ -135,7 +153,7 @@ static void on_message(struct nb_msg *m, int *fds, int nf) {
     case NB_BUTTON: if (p) xf86PostButtonEventP(p, Relative, m->a, m->b != 0, 0, 0, 0); break;
     case NB_SCROLL: if (p) { if (m->a) valuator_mask_set_double(v, 2, m->a); if (m->b) valuator_mask_set_double(v, 3, m->b); xf86PostMotionEventM(p, Relative, v); } break;
     case NB_KEY: if (N.keyboard) xf86PostKeyboardEvent(N.keyboard->dev, m->a + 8, m->b != 0); break;
-    case NB_FREE: if (m->a >= 0 && m->a < N.n) N.b[m->a].busy = 0; if (N.damage && RegionNotEmpty(DamageRegion(N.damage))) arm(); break;
+    case NB_FREE: if (m->a >= 0 && m->a < N.n) N.b[m->a].busy = 0; if (changed()) arm(); break;
     }
 }
 static void readable(int fd, int ready, void *data) {
@@ -209,7 +227,15 @@ static const xf86CrtcConfigFuncsRec config = { resize };
 static void c_dpms(xf86CrtcPtr c, int m) {}
 static Bool c_mode(xf86CrtcPtr c, DisplayModePtr m, Rotation r, int x, int y) { c->mode = *m; c->x = x; c->y = y; c->rotation = r; return TRUE; }
 static void c_gamma(xf86CrtcPtr c, CARD16 *r, CARD16 *g, CARD16 *b, int n) {}
-static const xf86CrtcFuncsRec crtc = { .dpms = c_dpms, .set_mode_major = c_mode, .gamma_set = c_gamma };
+static void c_cursor_at(xf86CrtcPtr c, int x, int y) { if (x == N.cur.x && y == N.cur.y) return; cursor_changed(); N.cur.x = x; N.cur.y = y; cursor_changed(); }
+static void c_cursor_show(xf86CrtcPtr c) { if (!N.cur.on) { N.cur.on = 1; cursor_changed(); } }
+static void c_cursor_hide(xf86CrtcPtr c) { cursor_changed(); N.cur.on = 0; }
+static void c_cursor_load(xf86CrtcPtr c, CARD32 *img) {
+    cursor_changed(); memcpy(N.cur.img, img, sizeof N.cur.img); BoxRec b = { CUR, CUR, 0, 0 };
+    for (int y = 0; y < CUR; y++) for (int x = 0; x < CUR; x++) if (img[y * CUR + x] >> 24) { b.x1 = min(b.x1, x); b.x2 = max(b.x2, x + 1); b.y1 = min(b.y1, y); b.y2 = y + 1; }
+    N.cur.box = b; cursor_changed();
+}
+static const xf86CrtcFuncsRec crtc = { .dpms = c_dpms, .set_mode_major = c_mode, .gamma_set = c_gamma, .set_cursor_position = c_cursor_at, .show_cursor = c_cursor_show, .hide_cursor = c_cursor_hide, .load_cursor_argb = c_cursor_load };
 static void o_dpms(xf86OutputPtr o, int m) {}
 static int o_valid(xf86OutputPtr o, DisplayModePtr m) { return MODE_OK; }
 static xf86OutputStatus o_detect(xf86OutputPtr o) { return XF86OutputStatusConnected; }
@@ -221,7 +247,7 @@ static Bool pre_init(ScrnInfoPtr s, int flags) {
     if (flags & PROBE_DETECT) return TRUE; if (N.fd < 0 && !connect_app()) { xf86DrvMsg(s->scrnIndex, X_ERROR, "the app does not answer at " PATHNAME "\n"); return FALSE; }
     N.scrn = s; s->monitor = s->confScreen->monitor; rgb zero = { 0, 0, 0 }; Gamma g = { 0, 0, 0 };
     if (!xf86SetDepthBpp(s, 24, 24, 32, Support32bppFb) || !xf86SetWeight(s, zero, zero) || !xf86SetDefaultVisual(s, -1) || !xf86SetGamma(s, g)) return FALSE;
-    xf86CrtcConfigInit(s, &config); xf86CrtcSetSizeRange(s, 64, 64, 8192, 8192); xf86CrtcCreate(s, &crtc);
+    RegionNull(&N.cur.changed); xf86CrtcConfigInit(s, &config); xf86CrtcSetSizeRange(s, 64, 64, 8192, 8192); xf86CrtcCreate(s, &crtc);
     xf86OutputPtr o = xf86OutputCreate(s, &output, "Phone"); o->possible_crtcs = 1; int dpi = monitorResolution > 0 ? monitorResolution : 160; o->mm_width = N.w * 254 / 10 / dpi; o->mm_height = N.h * 254 / 10 / dpi;
     if (!xf86InitialConfiguration(s, TRUE)) return FALSE; s->currentMode = s->modes; xf86SetDpi(s, 0, 0);
     return xf86LoadSubModule(s, "fb") != 0;
@@ -231,7 +257,7 @@ static Bool create_resources(ScreenPtr s) {
     s->ModifyPixmapHeader(p, N.scrn->virtualX, N.scrn->virtualY, -1, -1, N.scrn->virtualX * 4, N.mem);
     N.damage = DamageCreate(damaged, 0, DamageReportNonEmpty, TRUE, s, 0); DamageRegister(&p->drawable, N.damage); return TRUE;
 }
-static Bool close_screen(ScreenPtr s) { if (N.damage) { DamageDestroy(N.damage); N.damage = 0; } TimerFree(N.timer); N.timer = 0; N.armed = 0; s->DestroyPixmap = N.DestroyPixmap; s->CloseScreen = N.CloseScreen; if (N.fd >= 0) RemoveNotifyFd(N.fd); return s->CloseScreen(s); }
+static Bool close_screen(ScreenPtr s) { if (N.damage) { DamageDestroy(N.damage); N.damage = 0; } TimerFree(N.timer); N.timer = 0; N.armed = 0; xf86_cursors_fini(s); s->DestroyPixmap = N.DestroyPixmap; s->CloseScreen = N.CloseScreen; if (N.fd >= 0) RemoveNotifyFd(N.fd); return s->CloseScreen(s); }
 static Bool save(ScreenPtr s, int m) { return TRUE; }
 static Bool screen_init(ScreenPtr s, int argc, char **argv) {
     ScrnInfoPtr i = N.scrn; N.screen = s; i->displayWidth = i->virtualX; if (!grow(i->virtualX, i->virtualY)) return FALSE;
@@ -241,7 +267,9 @@ static Bool screen_init(ScreenPtr s, int argc, char **argv) {
     fbPictureInit(s, 0, 0); xf86SetBlackWhitePixels(s); xf86SetBackingStore(s);
     if (!dixRegisterPrivateKey(&pkey, PRIVATE_PIXMAP, sizeof(struct imported))) return FALSE;
     N.CreateScreenResources = s->CreateScreenResources; s->CreateScreenResources = create_resources; N.DestroyPixmap = s->DestroyPixmap; s->DestroyPixmap = destroy_pixmap;
-    miDCInitialize(s, xf86GetPointerScreenFuncs()); s->SaveScreen = save; i->vtSema = TRUE;
+    miDCInitialize(s, xf86GetPointerScreenFuncs());
+    if (!xf86_cursors_init(s, CUR, CUR, HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_64 | HARDWARE_CURSOR_UPDATE_UNHIDDEN | HARDWARE_CURSOR_ARGB)) xf86DrvMsg(i->scrnIndex, X_WARNING, "X draws the pointer: it may flicker\n");
+    s->SaveScreen = save; i->vtSema = TRUE;
     if (!xf86CrtcScreenInit(s) || !miCreateDefColormap(s)) return FALSE; N.CloseScreen = s->CloseScreen; s->CloseScreen = close_screen;
     if (!miSyncShmScreenInit(s) || !dri3_screen_init(s, &dri3) || !present_screen_init(s, &present)) xf86DrvMsg(i->scrnIndex, X_WARNING, "no DRI3 or Present\n");
     SetNotifyFd(N.fd, readable, X_NOTIFY_READ, 0); return xf86SetDesiredModes(i);

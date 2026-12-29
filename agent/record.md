@@ -56,3 +56,15 @@ Why pictures get lost between Chromium and the display in the game is not known 
 
 Android's screenrecord drops pictures when Linux keeps the GPU full (51 in 16 s where the display got 13 a second); recording inside Linux with ffmpeg x11grab at 30 fps shows them.
 
+
+## 2026-12-29: NixBox Beta 0.2.1 and 0.2.2
+
+| Check | Result |
+|---|---|
+| "Could not start: 18446744073709551615" | reproduced: 0.2.0's libunpack.so on an emulated ARM64 6.12.122 kernel crashes with exactly this output; the new one unpacks, file identical. The test phone (kernel 6.6) does not show the fault |
+| Chromium after the desktop, 0.2.1 on the phone | starts 5.1 s after Aurora, GDK_SCALE=2 as the desktop |
+| Pointer, tests/pointer.sh, something drawing beneath it | old driver: 783 of 788 pictures without the pointer; new: 0 of 792. Control (drawing elsewhere): 0 for both |
+| tests/image.sh | full and lite pass |
+| Not tested yet | first start from the release nixbox-beta, and the new pointer, on the phone: it left the network |
+
+The pointer was drawn into X's picture; X takes it out when something beneath changes and puts it back only before it sleeps, and the timer that shows the picture ran in between.
