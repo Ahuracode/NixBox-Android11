@@ -1,0 +1,12 @@
+#!/bin/bash
+# NixBox CLI has no systemd (it needs a newer kernel and rights an Android app does not have). This stand-in passes the
+# common commands to nbsv, so that scripts and habits keep working: systemctl start|stop|restart|status|enable|disable|is-active NAME.
+c=${1:-}; shift 2>/dev/null; while [[ ${1:-} == -* ]]; do shift; done; n=${1%.service}
+case $c in
+start|stop|restart|status|enable|disable) [ -n "$n" ] || { echo "systemctl: give a service name (see: nbsv list)" >&2; exit 2; }; exec nbsv "$c" "$n";;
+is-active) nbsv status "$n" 2>/dev/null | grep -q ': running' && { echo active; exit 0; }; echo inactive; exit 3;;
+is-enabled) [ -e "/etc/nixbox/sv/$n/enabled" ] && { echo enabled; exit 0; }; echo disabled; exit 1;;
+list-units|list-unit-files|'') exec nbsv list;;
+daemon-reload|daemon-reexec|preset|preset-all|reset-failed|mask|unmask|try-restart|reload) exit 0;;
+*) echo "systemctl $c: not available. NixBox CLI uses nbsv instead of systemd (see: nbsv help)" >&2; exit 1;;
+esac

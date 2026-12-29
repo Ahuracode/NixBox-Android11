@@ -3,7 +3,7 @@
 # at its usual place (/usr, /etc, /opt) to all programs, so nothing has to be set up for them.
 R=$HOME/.local/pkg DB=$R/var/lib/pacman SYS=/var/lib/pacman
 usage() { cat <<U
-pkg i NAME...    install (also: pkg a, pkg add)
+pkg i NAME...    install (also: pkg a, pkg add); e.g. pkg i python gcc make cmake clang vim
 pkg f TEXT       find packages
 pkg rm NAME...   remove
 pkg ls           list what you installed
@@ -20,17 +20,12 @@ prepare() {
     fi
 }
 pac() { LD_PRELOAD=/usr/lib/nixbox/libpkgroot.so pacman -r "$R" -b "$DB" --cachedir "$R/var/cache/pacman/pkg" --config /etc/pacman.conf --gpgdir /etc/pacman.d/gnupg --logfile "$R/pacman.log" "$@"; }
-# Lists of what is there are made for each tree; the hooks of pacman only see the system's
+# Links inside the tree are fixed up; (the desktop caches of upstream NixBox are gone: NixBox CLI has no desktop)
 lists() {
-    local s=$R/usr/share d l t
+    local d l t
     # links to files that came with the system lead nowhere from in here
     find $R/usr $R/etc $R/opt -xtype l 2>/dev/null | while read -r l; do t=$(readlink "$l"); d=${l#"$R"}
         case $t in /*) ;; *) t=$(realpath -ms "${d%/*}/$t"); [ ! -e "$t" ] || ln -sfn "$t" "$l";; esac; done
-    [ ! -d $s/mime/packages ] || update-mime-database $s/mime
-    [ ! -d $s/applications ] || update-desktop-database -q $s/applications
-    [ ! -d $s/glib-2.0/schemas ] || glib-compile-schemas $s/glib-2.0/schemas
-    for d in $s/icons/*/; do [ ! -e $d/index.theme ] || gtk-update-icon-cache -qtf $d; done
-    [ ! -d $s/fonts ] || fc-cache $s/fonts
 } 2>/dev/null
 fresh() { [ -n "$(find "$DB/sync" -name '*.db' -mmin -1440 2>/dev/null)" ] || pac -Sy; }
 mine() { ls "$DB/local" | grep -vxFf "$DB/.system" | sed 's/-[^-]*-[^-]*$//'; }

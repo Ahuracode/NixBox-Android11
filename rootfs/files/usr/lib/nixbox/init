@@ -1,19 +1,30 @@
 #!/bin/bash
-# Prepares the system and becomes systemd; the app runs it as root. It stays until the app ends it.
-export PATH=/usr/local/bin:/usr/bin HOME=/root LANG=C.UTF-8; unset LD_PRELOAD ANDROID_DATA ANDROID_ROOT TMPDIR
+# NixBox CLI init: prepares the system, starts the enabled services (nbsv) and stays, as the parent of the services, until the app
+# ends it. The app runs it as (emulated) root: libnixbox.so ROOT 0 / /usr/lib/nixbox/init. It replaces systemd, which needs a newer
+# kernel than the Galaxy A31's 4.14 and real cgroups, mounts and namespaces that an Android app never gets.
+# When the system is ready, /run/nixbox/ready exists; the app opens terminals only after that.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin HOME=/root LANG=C.UTF-8; unset LD_PRELOAD ANDROID_DATA ANDROID_ROOT TMPDIR
 L=/var/log/nixbox; mkdir -p $L /run/nixbox
-rm -rf /tmp/.X0-lock /tmp/.X11-unix /dev/shm/.sysv-* /dev/shm/pulse-* /run/nixbox/{cgroup,cgid,env,mic}
-chmod -R u+rwX /run/systemd /run/user 2>/dev/null; find /run -mindepth 1 -maxdepth 1 ! -name nixbox -exec rm -rf {} +       # it is on the disk here, and has to start empty
-mkdir -p /run/{user/1000,dbus,lock,nixbox/cgroup,nixbox/cgid} /tmp/.X11-unix /tmp/.ICE-unix /dev/shm; chown 1000:1000 /run/user/1000
-chmod 700 /run/user/1000; chmod 1777 /tmp /tmp/.X11-unix /tmp/.ICE-unix /dev/shm; echo $$ > /run/nixbox/init.pid
-(cd /run/nixbox/cgroup; : > p; mv p cgroup.procs; : > cgroup.controllers; : > cgroup.subtree_control; printf 'populated 1\nfrozen 0\n' > cgroup.events)
-[ -e /etc/ld.so.cache ] || ldconfig
-[ -e /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
-[ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
-printf 'NIXBOX_DPI=%s\nNIXBOX_GPU=%s\n' "${NIXBOX_DPI:-160}" "${NIXBOX_GPU:-kgsl}" > /run/nixbox/env
-# The console: what systemd says before its journal runs ends in boot.log
-rm -f /dev/console /dev/kmsg; script -qfc 'ln -s "$(tty)" /dev/console; exec sleep infinity' $L/boot.log </dev/null >/dev/null 2>&1 &
-for i in {1..100}; do [ -e /dev/console ] && break; sleep 0.02; done
-export container=nixbox; unset NIXBOX_DPI NIXBOX_GPU
-[ -z "$NIXBOX_NO_DESKTOP" ] || set -- --unit=multi-user.target
-exec /usr/lib/systemd/systemd --system --show-status=no "$@"
+# /run and /tmp are folders on the phone's storage here, not memory: they have to start empty
+chmod -R u+rwX /run 2>/dev/null; find /run -mindepth 1 -maxdepth 1 ! -name nixbox -exec rm -rf {} + 2>/dev/null
+find /run/nixbox -mindepth 1 -maxdepth 1 ! -name init.log -exec rm -rf {} + 2>/dev/null
+rm -rf /dev/shm/.sysv-* /tmp/.nixbox-* 2>/dev/null
+mkdir -p /run/user/1000 /run/lock /run/nixbox/sv /var/log/nixbox/sv /dev/shm /tmp /var/tmp; chown 1000:1000 /run/user/1000
+chmod 700 /run/user/1000; chmod 1777 /tmp /var/tmp /dev/shm; echo $$ > /run/nixbox/init.pid
+# what Android hides from apps (kernel version, host name) has stand-ins in /usr/lib/nixbox/proc, written from the real values
+P=/usr/lib/nixbox/proc/sys/kernel; mkdir -p $P
+[ -s /etc/hostname ] || echo galaxy-a31 > /etc/hostname
+uname -r > $P/osrelease; head -1 /etc/hostname > $P/hostname; echo "Linux version $(uname -r) (NixBox CLI: the phone's kernel)" > /usr/lib/nixbox/proc/version
+[ -e /etc/ld.so.cache ] || ldconfig 2>/dev/null
+[ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id 2>/dev/null
+# services marked to start with the system (nbsv enable NAME)
+touch /run/nixbox/ready
+for s in /etc/nixbox/sv/*/; do
+    s=${s%/}; n=${s##*/}; [ -e "$s/enabled" ] || continue
+    /usr/bin/nbsv start "$n" >> $L/init.log 2>&1
+done
+echo "$(date '+%F %T') init: ready ($(uname -r))" >> $L/init.log
+# stay: the app ends Linux by ending this process and everything of the app's user; TERM stops the services first
+stop() { for s in /run/nixbox/sv/*/; do [ -d "$s" ] && /usr/bin/nbsv stop "$(basename "$s")" >/dev/null 2>&1; done; exit 0; }
+trap stop TERM INT HUP
+while :; do sleep 3600 & wait $!; done

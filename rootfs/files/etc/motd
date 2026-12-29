@@ -1,0 +1,5 @@
+NixBox CLI: Arch Linux ARM, no root, no GPU, no desktop.
+  pkg i NAME     install a program (python, gcc, clang, make, cmake, vim ...)
+  pkg f TEXT     find one          pkg rm NAME    remove
+  nbsv list      services (sshd)   nbsv help      background programs
+  touch ~/.hushlogin to hide this text.

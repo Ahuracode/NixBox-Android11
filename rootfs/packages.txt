@@ -1,9 +1,14 @@
-# System
-filesystem glibc bash coreutils util-linux procps-ng psmisc findutils grep sed gawk tar gzip xz zstd which file diffutils less nano
-pacman archlinuxarm-keyring ca-certificates sudo openssh iproute2 iputils curl htop shadow
-# Desktop
-xorg-server xorg-xinit xorg-xrandr xorg-xinput xorg-xset xorg-setxkbmap xorg-xrdb xorg-xprop xorg-xdpyinfo xorg-xauth xdotool xclip xterm
-dbus xdg-utils ttf-dejavu noto-fonts-emoji adwaita-icon-theme
-# Graphics, sound, camera
-mesa xcb-util-keysyms libdisplay-info libatomic vulkan-icd-loader vulkan-tools mesa-utils pulseaudio pulseaudio-alsa alsa-utils libpulse v4l-utils
-# Browsers are not in the image: on the phone, pkg i firefox
+# NixBox CLI (Galaxy A31 edition): the base system. No X11, Wayland, Mesa, sound, fonts or systemd.
+# Development tools (python, gcc, clang, make, cmake, vim, ...) are not in the base: install them with `pkg i NAME`.
+# Core
+filesystem glibc bash coreutils busybox util-linux procps-ng psmisc findutils grep sed gawk which file diffutils less
+# Archives
+tar gzip xz zstd bzip2
+# Editor (busybox also provides `vi`)
+nano
+# Packages, certificates, privileges
+pacman archlinuxarm-keyring ca-certificates sudo shadow
+# Network: DNS (glibc resolver + busybox nslookup), ssh client and optional sshd, git, curl, wget, ip, ping
+openssh git curl wget iproute2 iputils
+# Small extras for a terminal system
+htop tzdata

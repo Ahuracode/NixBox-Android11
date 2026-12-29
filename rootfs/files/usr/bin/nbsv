@@ -1,0 +1,87 @@
+#!/bin/bash
+# nbsv: the service manager of NixBox CLI, a small runit-style supervisor in place of systemd.
+#
+# A service is a folder /etc/nixbox/sv/NAME with an executable `run` that stays in the foreground. Optional files there:
+#   enabled      start it with the system (nbsv enable / disable)
+#   respawn      start it again when it ends (at most 5 times within 60 s)
+#   description  one line for `nbsv list`
+# Background programs of your own need no folder: `nbsv run NAME -- COMMAND...` starts one under the same supervision.
+# State is kept in /run/nixbox/sv/NAME, output goes to /var/log/nixbox/sv/NAME.log.
+set -u
+SV=/etc/nixbox/sv RUN=/run/nixbox/sv TR=/run/nixbox/sv-run LOG=/var/log/nixbox/sv
+usage() { cat <<'U'
+nbsv list                      services and their state
+nbsv status [NAME]             state of one service, or of all
+nbsv start NAME | stop NAME | restart NAME
+nbsv enable NAME | disable NAME    start with the system, or not
+nbsv run NAME -- COMMAND...    run COMMAND in the background, supervised (no root needed)
+nbsv log NAME [-f]             its output
+U
+}
+def() { if [ -x "$TR/$1/run" ]; then echo "$TR/$1"; elif [ -x "$SV/$1/run" ]; then echo "$SV/$1"; fi; }
+alive() { local p; p=$(cat "$RUN/$1/pid" 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+need_root() { [ "$(id -u)" = 0 ] || exec sudo -n "$0" "$@" || { echo "nbsv: this needs root (sudo)" >&2; exit 1; }; }
+valid() { [[ $1 =~ ^[A-Za-z0-9_.@-]+$ ]] || { echo "nbsv: bad name: $1" >&2; exit 2; }; }
+
+state() {      # NAME -> one line
+    local n=$1 d s p t
+    d=$(def "$n"); s=$RUN/$n
+    if alive "$n"; then p=$(cat "$s/child" 2>/dev/null); t=$(cat "$s/started" 2>/dev/null)
+        echo "$n: running (pid ${p:-?}${t:+, since $t})"
+    elif [ -e "$s/exit" ]; then echo "$n: stopped (last exit $(cat "$s/exit"))"
+    elif [ -n "$d" ]; then echo "$n: stopped"
+    else echo "$n: no such service"; return 3; fi
+}
+start() {
+    local n=$1 d s; d=$(def "$n"); [ -n "$d" ] || { echo "nbsv: no such service: $n (see nbsv list)" >&2; return 3; }
+    [ "${d#$SV}" = "$d" ] || [ "$(id -u)" = 0 ] || need_root start "$n"
+    alive "$n" && { echo "$n: already running"; return 0; }
+    s=$RUN/$n; rm -rf "$s"; mkdir -p "$s" "$LOG"
+    # the supervisor: leader of its own session, so that stop reaches everything the service started
+    setsid bash -c '
+        n=$1 d=$2 s=$3 log=$4; echo $$ > "$s/pid"; trap "" HUP
+        fails=0 first=$(date +%s)
+        while :; do
+            date "+%F %T" > "$s/started"; echo "--- $(date "+%F %T") start" >> "$log"
+            "$d/run" >> "$log" 2>&1 < /dev/null & c=$!; echo $c > "$s/child"
+            wait $c; e=$?; echo $e > "$s/exit"; echo "--- $(date "+%F %T") exit $e" >> "$log"
+            [ -e "$s/down" ] || [ ! -e "$d/respawn" ] && break
+            now=$(date +%s); [ $((now - first)) -gt 60 ] && { fails=0; first=$now; }
+            fails=$((fails + 1)); [ $fails -gt 5 ] && { echo "--- gave up: ended 5 times within 60 s" >> "$log"; break; }
+            sleep 1
+        done
+        rm -f "$s/pid" "$s/child"' nbsv-"$n" "$n" "$d" "$s" "$LOG/$n.log" > /dev/null 2>&1 < /dev/null &
+    for _ in $(seq 50); do [ -s "$s/child" ] && break; sleep 0.05; done
+    sleep 0.3; state "$n"
+}
+stop() {
+    local n=$1 s=$RUN/$1 d p; d=$(def "$n")
+    [ -n "$d" ] && [ "${d#$SV}" != "$d" ] && [ "$(id -u)" != 0 ] && need_root stop "$n"
+    alive "$n" || { echo "$n: not running"; return 0; }
+    p=$(cat "$s/pid"); touch "$s/down"
+    kill -TERM -- -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null
+    for _ in $(seq 50); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+    kill -0 "$p" 2>/dev/null && kill -KILL -- -"$p" 2>/dev/null
+    rm -f "$s/pid" "$s/child"; echo "$n: stopped"
+}
+
+c=${1:-}; shift 2>/dev/null
+case $c in
+list) shopt -s nullglob; for d in "$SV"/*/ "$TR"/*/; do n=$(basename "$d"); l=$(state "$n"); e=; [ -e "$d/enabled" ] && e=" [enabled]"
+          printf '%-40s %s%s\n' "$l" "$(cat "$d/description" 2>/dev/null)" "$e"; done;;
+status) if [ $# -gt 0 ]; then valid "$1"; state "$1"; else "$0" list; fi;;
+start) [ $# -gt 0 ] || { usage; exit 2; }; valid "$1"; start "$1";;
+stop) [ $# -gt 0 ] || { usage; exit 2; }; valid "$1"; stop "$1";;
+restart) [ $# -gt 0 ] || { usage; exit 2; }; valid "$1"; stop "$1" >/dev/null; start "$1";;
+enable|disable) [ $# -gt 0 ] || { usage; exit 2; }; valid "$1"; [ -x "$SV/$1/run" ] || { echo "nbsv: no such service: $1" >&2; exit 3; }; need_root "$c" "$1"
+    if [ $c = enable ]; then touch "$SV/$1/enabled"; else rm -f "$SV/$1/enabled"; fi; echo "$1: ${c}d";;
+run) [ $# -ge 3 ] && [ "$2" = -- ] || { usage; exit 2; }; n=$1; valid "$n"; shift 2
+    [ -z "$(def "$n")" ] || [ -e "$TR/$n" ] || { echo "nbsv: $n is a system service; choose another name" >&2; exit 2; }
+    alive "$n" && { echo "$n: already running" >&2; exit 1; }
+    mkdir -p "$TR/$n"; { printf '#!/bin/bash\ncd %q\nexec' "$PWD"; printf ' %q' "$@"; echo; } > "$TR/$n/run"; chmod +x "$TR/$n/run"
+    echo "background: $*" > "$TR/$n/description"; start "$n";;
+log) [ $# -gt 0 ] || { usage; exit 2; }; valid "$1"; f=$LOG/$1.log; [ -e "$f" ] || { echo "nbsv: no log for $1"; exit 3; }
+    if [ "${2:-}" = -f ]; then exec tail -f "$f"; else tail -n 50 "$f"; fi;;
+help|-h|--help|'') usage;;
+*) usage; exit 2;;
+esac
