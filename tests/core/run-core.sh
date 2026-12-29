@@ -8,6 +8,9 @@
 #   5 unpack   root + name longer than the path buffer (written past it)
 #   6 shm      shmat with the attachment table full must be refused and leave nothing mapped (it stayed mapped, shmdt could not find it)
 #   7 pty      the app closes a session whose job is stopped (^Z), or that ignores SIGHUP: the relay must end (it waited forever)
+#   9 sysv     semaphores and message queues (Android forbids them; NixBox emulates them): values, all-or-nothing, waiting across
+#              processes, ^C, timeouts, EIDRM, queue types and limits
+#  10 armv8.0  no ARMv8.1 atomics (LSE) in the runtime: they end in SIGILL on Cortex-A53 phones (the A31's Helio P65 has A75/A55)
 #   8 sysusers a sysusers.d line with $(...) in it must stay text (sysusers ran it through eval)
 set -uo pipefail
 OUT=$(cd "${1:?usage: run-core.sh OUT}" && pwd); T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -94,5 +97,18 @@ S=$(dirname "$0")/../../rootfs/files/usr/lib/nixbox/sysusers; R=$T/su; mkdir -p 
 printf 'g grp 777\nu pwn - "x $(touch %s/PWNED) y" /home/pwn\n' "$T" > "$R/usr/lib/sysusers.d/x.conf"
 bash "$S" "$R" 2>/dev/null
 [ ! -e "$T/PWNED" ] && grep -q '^pwn:x:[0-9]*:[0-9]*:x $(touch' "$R/etc/passwd" && grep -q '^grp:x:777:' "$R/etc/group" && ok "8 sysusers: \$(...) stays text, users and groups made" || bad "8 sysusers" "$( [ -e "$T/PWNED" ] && echo ran the command; cat "$R/etc/passwd" 2>/dev/null | head -3)"
+
+# 9 sysv semaphores and message queues, in a root of their own (the host's libc, linked statically)
+mkdir -p "$T/ipcroot/dev/shm"
+if $CC -O2 -static "$(dirname "$0")/sysv-ipc.c" -o "$T/ipcroot/ipc" 2>"$T/e"; then
+    got=$(timeout 60 "$OUT/libnixbox.so" "$T/ipcroot" "$(id -u)" / /ipc 2>&1) && ok "9 sysv: semaphores and message queues ($got)" || bad "9 sysv" "$got"
+else bad "9 sysv" "cannot compile: $(head -c 200 "$T/e")"; fi
+
+# 10 ARMv8.0 code only
+OBJDUMP=${OBJDUMP:-llvm-objdump}
+if command -v "$OBJDUMP" > /dev/null; then
+    n=$(for f in nixbox unpack nbpty; do "$OBJDUMP" -d "$OUT/lib$f.so"; done | grep -cE '\s(cas|casa|casal|casl|ldadd|ldadda|ldaddal|ldaddl|swp|swpa|swpal|swpl|ldset|ldseta|ldsetal|ldclr|ldclral|ldeor|ldeoral)[bh]?\s')
+    [ "$n" = 0 ] && ok "10 armv8.0: no LSE atomics" || bad "10 armv8.0" "$n LSE instructions"
+else bad "10 armv8.0" "no $OBJDUMP"; fi
 
 echo "core: $pass passed, $fail failed"; [ $fail = 0 ]

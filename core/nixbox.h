@@ -26,6 +26,9 @@ const char *behind(char *out, const char *host);
 int fd_path(int fd, char *out, int size);
 int strip_root(char *path, int len);   // host path to guest path, in place; the new length
 long sysv(int nr, const long *a);
+struct later;
+long sem_call(int nr, const long *a, struct later *l);
+long wait_again(struct later *l, u32 *word, u32 seen, long timeout);   // after the handler: FUTEX_WAIT with the program's mask, then the call again (trap.c)   // SysV semaphores and message queues (sysv.c)
 int init_pid(void);                     // the pid of /usr/lib/nixbox/init, shown to programs as 1; 0 when it does not run
 long hardware_open(const char *h, long flags);
 void hardware_rewound(int fd);

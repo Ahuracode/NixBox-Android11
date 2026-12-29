@@ -268,7 +268,7 @@ static u32 peer_uid(int pid) {   // what a process believes to be
 
 // A call during which signals may arrive. It is prepared on a stack of ours but made on the program's own, which may be a small
 // signal stack: so little is kept there.
-struct later { long nr, a[6]; int open, close; u64 mask, set[2]; struct msghdr_ m; struct sockaddr_un u; char c[512]; };
+struct later { long nr, a[6]; int open, close, again, pad_; u64 mask, set[2]; struct msghdr_ m; struct sockaddr_un u; char c[512]; };
 #define LATER 880
 _Static_assert(sizeof(struct later) <= LATER && LATER % 16 == 0, "LATER");
 // mmap with an address past 512 GB, where most phones have no user space; the filter sends only these here. V8 (Node, also in a CLI) reserves its
@@ -307,6 +307,7 @@ static int etc_line(const char *guest, char *out, int size) {
     int k = 0; while (k < n && out[k] != '\n' && out[k] != '\r' && out[k] != ' ') k++; out[k] = 0; return k;
 }
 static long later(struct later *l, int open, int nr, long a, long b, long c, long d, long e, long f) { l->nr = nr; l->open = open; l->a[0] = a; l->a[1] = b; l->a[2] = c; l->a[3] = d; l->a[4] = e; l->a[5] = f; return 0; }
+long wait_again(struct later *l, u32 *word, u32 seen, long timeout) { l->again = 1; return later(l, 1, __NR_futex, (long)word, FUTEX_WAIT, seen, timeout, 0, 0); }
 // Android forbids opening a memory file again through /proc/self/fd, which programs do to hand out a read-only one: this gives the same
 // file, though writable. Without it they fall back to files on the disk, or fail.
 static long memory_file(const char *h, long fl) {
@@ -536,6 +537,7 @@ static long call(struct ucontext *uc, int nr, long *a, struct later *l) {
         if (!r && a[1] == SOL_SOCKET_ && a[2] == SO_PEERCRED_ && *(int *)a[4] >= 12) { struct ucred_ *c = (void *)a[3]; if (c->uid == S.appuid) c->uid = c->gid = peer_uid(c->pid); }
         return r;
     case __NR_shmget: case __NR_shmat: case __NR_shmdt: case __NR_shmctl: return sysv(nr, a);
+    case __NR_semget: case __NR_semop: case __NR_semtimedop: case __NR_semctl: case __NR_msgget: case __NR_msgsnd: case __NR_msgrcv: case __NR_msgctl: return sem_call(nr, a, l);
     }
     if (S.debug) logline("no such call", 0, nr);
     return -ENOSYS;
@@ -551,7 +553,8 @@ struct sysinfo_sig { int no, err, code, pad; void *addr; int nr; u32 arch; };
 
 __attribute__((used)) static void serve(struct ucontext *uc, struct sysinfo_sig *si, struct later *l) {
     __u64 *x = uc->uc_mcontext.regs; long a[6]; for (int i = 0; i < 6; i++) a[i] = x[i];
-    l->nr = -1; l->close = -1; x[0] = call(uc, si->nr, a, l);
+    l->nr = -1; l->close = -1; l->again = 0; x[0] = call(uc, si->nr, a, l);
+    if (l->again) { l->set[0] = a[0]; l->set[1] = si->nr; }     // what to put back for running the call again
 }
 __attribute__((used)) static void finish(struct ucontext *uc, struct later *l) {
     if (l->nr < 0) return; u64 all = ~0ul;
@@ -559,6 +562,9 @@ __attribute__((used)) static void finish(struct ucontext *uc, struct later *l) {
     long r = SC(l->nr, l->a[0], l->a[1], l->a[2], l->a[3], l->a[4], l->a[5]);
     if (l->open) SC(__NR_rt_sigprocmask, SIG_SETMASK, &all, 0, 8);
     if (l->close >= 0) SC(__NR_close, l->close); uc->uc_mcontext.regs[0] = r;
+    // a call that waited (semop, msgsnd, msgrcv): woken or the counter moved, so the program makes it again (back to its svc); a signal
+    // (EINTR) or the end of semtimedop's time (ETIMEDOUT, which semtimedop calls EAGAIN) end it
+    if (l->again) { if (r == 0 || r == -EAGAIN) { uc->uc_mcontext.regs[0] = l->set[0]; uc->uc_mcontext.regs[8] = l->set[1]; uc->uc_mcontext.pc -= 4; } else if (r == -ETIMEDOUT) uc->uc_mcontext.regs[0] = -EAGAIN; }
 }
 __attribute__((used)) static long take(struct sysinfo_sig *si) {
     u32 h = ((u64)si >> 12) * 2654435761u >> 25;
@@ -592,6 +598,7 @@ static const u16 always[] = {
     __NR_setgid, __NR_setregid, __NR_setresgid, __NR_setfsuid, __NR_setfsgid, __NR_getgroups, __NR_setgroups, __NR_capget, __NR_capset, __NR_seccomp, __NR_uname, __NR_sethostname, __NR_setdomainname,
     __NR_mount, __NR_umount2, __NR_pivot_root, __NR_unshare, __NR_setns, __NR_rt_sigprocmask, __NR_rt_sigaction, __NR_rt_sigsuspend, __NR_bind, __NR_connect, __NR_sendmsg, __NR_getsockname, __NR_getpeername,
     __NR_shmget, __NR_shmat, __NR_shmdt, __NR_shmctl, __NR_epoll_pwait2, __NR_getdents64,
+    __NR_semget, __NR_semop, __NR_semtimedop, __NR_semctl, __NR_msgget, __NR_msgsnd, __NR_msgrcv, __NR_msgctl,
 };
 // calls that are only special when an argument is not zero, or has one value
 static const struct { u16 nr; u8 arg; } nonzero[] = { { __NR_ppoll, 3 }, { __NR_pselect6, 5 }, { __NR_epoll_pwait, 4 }, { __NR_sendto, 4 } };
