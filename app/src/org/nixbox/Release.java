@@ -15,8 +15,8 @@ import org.json.*;
 final class Release {
     static final String REPO = "Ahuracode/NixBox-CLI-A31";
     private static final String URL = "https://github.com/" + REPO + "/releases/";
-    final String base, version, file, sha; final int code; final long size;
-    private Release(String from, JSONObject o) throws JSONException { base = from; version = o.getString("version"); file = o.getString("file"); sha = o.getString("sha256"); size = o.getLong("size"); code = o.optInt("code"); if (!file.matches("[A-Za-z0-9._-]+")) throw new JSONException("file name"); }
+    final String base, version, file, sha; final int code; final long size, extracted;
+    private Release(String from, JSONObject o) throws JSONException { base = from; version = o.getString("version"); file = o.getString("file"); sha = o.getString("sha256"); size = o.getLong("size"); extracted = o.optLong("extracted", size * 5); code = o.optInt("code"); if (!file.matches("[A-Za-z0-9._-]+")) throw new JSONException("file name"); }
     private static HttpURLConnection open(String url, long from) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(); c.setConnectTimeout(15000); c.setRequestProperty("User-Agent", "NixBox-CLI-A31"); c.setReadTimeout(30000); if (from > 0) c.setRequestProperty("Range", "bytes=" + from + "-");
         int r = c.getResponseCode(); if (r != 200 && r != 206) { c.disconnect(); throw new IOException(r == 404 ? "no release found" : "GitHub answers " + r); } return c;

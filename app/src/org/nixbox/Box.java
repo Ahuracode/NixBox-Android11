@@ -8,6 +8,7 @@ import android.os.*;
 import java.lang.Process;
 import android.system.Os;
 import android.util.Log;
+import android.widget.Toast;
 import com.termux.terminal.TerminalSession;
 import java.io.*;
 import java.net.InetAddress;
@@ -30,6 +31,8 @@ public class Box extends Service {
     private static volatile Process init;
     private static Thread thread;
     private static boolean update; private static volatile boolean bootPending;
+    /** Something the terminal says once before the shell (an update that did not happen). */
+    static volatile String notice;
     static Context app;
     private static PowerManager.WakeLock wake; private static android.net.wifi.WifiManager.WifiLock wifi;
     /** Whether the phone is kept awake for Linux (the menu's "Keep running"): long jobs, sshd and downloads go on with the screen off. */
@@ -119,7 +122,7 @@ public class Box extends Service {
         String r = root(this);
         try {
             killAll();
-            long need = installed(this) ? 0 : 900_000_000L;
+            long need = installed(this) ? 0 : 600_000_000L;
             List<String> checks = Device.checks(this, need); write(new File(getFilesDir(), "compat.txt"), String.join("\n", checks) + "\n");
             for (String c : checks) Log.i(TAG, "check: " + c);
             if (Device.failed(checks)) { StringBuilder s = new StringBuilder("This phone cannot run NixBox CLI:"); for (String c : checks) if (c.startsWith("FAIL")) s.append("\r\n  ").append(c); failed = true; say(s.toString()); return; }
@@ -163,13 +166,21 @@ public class Box extends Service {
     }
     /** The newest Linux of NixBox-CLI-A31 on GitHub, into the app's own files. */
     private File download() throws IOException {
-        say("Looking for Linux on GitHub (Ahuracode/NixBox-CLI-A31)"); Release l = Release.latest(this, "rootfs"); long free = getFilesDir().getUsableSpace(), need = l.size * 7 + 200_000_000L;
+        say("Looking for Linux on GitHub (Ahuracode/NixBox-CLI-A31)"); Release l = Release.latest(this, "rootfs"); // the download, Linux unpacked from it (latest.json says how big), and room to work: 0.3.1 asked for size * 7 + 200 MB, 769 MB,
+        // which a Galaxy A31 with 712 MB free could not give although 570 MB were enough
+        long free = getFilesDir().getUsableSpace(), need = l.size + l.extracted + 120_000_000L;
         if (free < need) throw new IOException("Linux needs " + need / 1000_000 + " MB of free storage, and " + free / 1000_000 + " MB are free");
         File f = new File(getFilesDir(), "rootfs.tar.zst"); int[] last = { -1 }; l.get(f, p -> { if (p != last[0] && p % 5 == 0) { last[0] = p; say("Downloading Linux " + l.version + ": " + p + "% of " + Math.round(l.size / 1e6) + " MB"); } }); return f;
     }
     private void replace(String r) throws Exception {
-        File old = new File(r + ".old"); if (!new File(getFilesDir(), "rootfs.tar.zst").canRead()) download();     // a file the user chose (Install Linux from a file), or the newest release
-        say("Backing up your home folder first"); File saved = Backup.auto(this); Log.i(TAG, saved == null ? "no backup before the update" : "backup before the update: " + saved);
+        File old = new File(r + ".old");
+        // before the old system is put aside, nothing is lost: a failure here (no network, too little storage) starts the old Linux
+        File saved;
+        try { if (!new File(getFilesDir(), "rootfs.tar.zst").canRead()) download();     // a file the user chose (Install Linux from a file), or the newest release
+              say("Backing up your home folder first"); saved = Backup.auto(this); }
+        catch (Exception e) { Log.e(TAG, "update", e); new File(getFilesDir(), "rootfs.tar.zst").delete(); String m = "Linux was not updated: " + e.getMessage() + ". Your Linux starts as it was.";
+              notice = m; new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(this, m, Toast.LENGTH_LONG).show()); return; }
+        Log.i(TAG, saved == null ? "no backup before the update" : "backup before the update: " + saved);
         Swap.move(new File(r), old, "cannot put the old system aside");
         try {
             unpack(r, true); say("Keeping your files"); for (String s : new String[] { "etc/passwd", "etc/shadow", "etc/group", "etc/gshadow", "etc/hostname", "etc/machine-id", "etc/localtime" }) copy(old, r, s);
@@ -202,6 +213,7 @@ public class Box extends Service {
             session.appendLocal(Device.banner());
             session.appendLocal("Initializing Linux...\r\n");
             if (!await(s -> session.appendLocal("  " + s.replace("\n", "\r\n") + "\r\n"), 15 * 60_000L)) return null;
+            String n = notice; if (n != null) { notice = null; session.appendLocal("\033[33m" + n + "\033[0m\r\n"); }
             session.appendLocal("Starting shell...\r\n\r\n");
             String r = root(c);
             String sh = loginShell(c);

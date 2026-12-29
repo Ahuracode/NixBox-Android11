@@ -2,6 +2,13 @@
 
 Fork of [ecooxai/nixbox](https://github.com/ecooxai/nixbox) at 8bc044d (beta 0.2.4), with the author's permission (see NOTICE).
 
+## 0.3.3-cli-a31 — 2026-12-29 (prerelease)
+
+- Fix (found on a Galaxy A31): updating Linux asked for 769 MB free (download size x 7 + 200 MB) and stopped with 712 MB free. It now
+  asks for what it uses: the download, Linux unpacked (from latest.json) and 120 MB, about 580 MB today.
+- An update that cannot start (no network, too little storage) no longer leaves "Could not start Linux": the old Linux starts, and the
+  terminal says in yellow why it was not updated.
+
 ## 0.3.2-cli-a31 — 2026-12-29 (prerelease)
 
 - Fix (found on a Galaxy A31): the trimming of the system removed /usr/share/zsh, zsh's own function library, so every prompt said
