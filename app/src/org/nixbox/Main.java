@@ -126,6 +126,9 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
             else if ("COPY".equals(special)) t = key(label, v -> copyScreen());
             else if ("FIND".equals(special)) t = key(label, v -> find());
             else t = key(label, v -> { TerminalSession s = session(); if (s != null) { if (send.startsWith("\u001b[") && send.length() == 3 && s.getEmulator() != null && s.getEmulator().isCursorKeysApplicationMode()) s.write("\u001bO" + send.substring(2)); else s.write(alt ? "\u001b" + send : send); } alt = false; mark(); });
+            // ESC, CTRL, ALT, TAB were as big as the arrows (found on a Galaxy A31): words get a smaller size than single signs
+            float size = Extras.prefs(this).getInt("keyText", 12); t.setTextSize(label.codePointCount(0, label.length()) > 1 && !label.matches("[←↓↑→]") ? size - 2 : size + 1);
+            t.setAllCaps(false); t.setMaxLines(1); t.setPadding(0, 0, 0, 0);
             t.setContentDescription(special != null ? special.toLowerCase(java.util.Locale.ROOT) + " key" : "key " + label);
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(k.size() > 12 ? dp(48) : 0, dp(40), label.length() > 1 && !label.matches("[←↓↑→]") ? 1.4f : 1); p.setMargins(dp(2), 0, dp(2), 0); keys.addView(t, p);
         }
@@ -264,7 +267,7 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
             "Font: " + (p.getBoolean("customFont", false) ? "~/.config/nixbox/font.ttf" : "Android's monospace"), "Sessions in tmux (keep them when a tab closes): " + (Extras.tmux(this) ? "on" : "off"),
             "Edit the extra keys (~/.config/nixbox/keys)", "Reload keys and font",
             "Start Linux when the phone starts: " + (p.getBoolean("bootStart", false) ? "on" : "off") + " (boot scripts in ~/.config/nixbox/boot start it anyway)",
-            "Allow location (termux-location, Wi-Fi scan)", "Let NixBox show windows over other apps (floating terminal, dialogs from Linux)" };
+            "Allow location (termux-location, Wi-Fi scan)", "Let NixBox show windows over other apps (floating terminal, dialogs from Linux)", "Size of the extra keys' labels: " + p.getInt("keyText", 12) };
         new AlertDialog.Builder(this).setTitle("Settings").setItems(items, (d, w) -> { switch (w) {
             case 0: new AlertDialog.Builder(this).setTitle("Colours").setSingleChoiceItems(Extras.THEMES, Extras.theme(this), (x, t) -> { p.edit().putInt("theme", t).apply(); x.dismiss(); restyle(); }).show(); break;
             case 1: p.edit().putBoolean("bidi", !Extras.bidi(this)).apply(); com.termux.view.TerminalRenderer.sBidi = Extras.bidi(this); term.invalidate(); break;
@@ -277,6 +280,8 @@ public class Main extends Activity implements TerminalViewClient, TerminalSessio
             case 6: p.edit().putBoolean("bootStart", !p.getBoolean("bootStart", false)).apply(); say("Linux " + (p.getBoolean("bootStart", false) ? "starts" : "does not start") + " when the phone starts" + (Scripts.list(this, Scripts.BOOT, false).isEmpty() ? "." : " (it starts anyway while there are boot scripts).") + "\nOn Samsung, NixBox must not be a \"Deep sleeping app\" for this."); break;
             case 7: new Thread(() -> { boolean ok = ask(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION); ui.post(() -> say(ok ? "Location allowed." : "Location not allowed.")); }, "ask").start(); break;
             case 8: overlay(); break;
+            case 9: { String[] sz = { "10 (small)", "11", "12 (normal)", "13", "14 (large)" };
+                new AlertDialog.Builder(this).setTitle("Labels of the extra keys").setSingleChoiceItems(sz, Math.max(0, Math.min(4, p.getInt("keyText", 12) - 10)), (x, i) -> { p.edit().putInt("keyText", 10 + i).apply(); x.dismiss(); fillKeys(); }).show(); break; }
         } }).show();
     }
     private void restyle() {

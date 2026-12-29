@@ -8,6 +8,8 @@ Fork of [ecooxai/nixbox](https://github.com/ecooxai/nixbox) at 8bc044d (beta 0.2
   old Linux, and with it no termux-* commands and no zsh. Linux versions now carry the build number (2026.12.29.N-cli).
 - After an update of the app, NixBox looks for a newer Linux by itself once. ⋮ > Reinstall Linux puts the newest one in place any time
   (home folder, password and SSH keys stay; a backup is made first).
+- The labels of the extra keys were too big (ESC, CTRL): words are smaller than single signs now, and Settings > Size of the extra
+  keys' labels sets 10 to 14.
 
 ## 0.3.0-cli-a31 — 2026-12-29 (prerelease)
 
