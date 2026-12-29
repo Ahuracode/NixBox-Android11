@@ -42,13 +42,19 @@ public class Box extends Service {
     static boolean ready(Context c) { return new File(root(c), ".complete").exists() || new File(root(c) + ".old/.complete").exists(); }
     static String version(Context c) { String v = Phone.read(root(c) + "/usr/lib/nixbox/version"); return v.isEmpty() ? "before 0.2" : v; }
     private void stop() { Process p = linux; linux = null; if (p != null) p.destroy(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); new Handler(Looper.getMainLooper()).postDelayed(() -> { killAll(); android.os.Process.killProcess(android.os.Process.myPid()); }, 300); }
-    /** Everything Linux started runs as this app; end all of it but ourselves. */
-    private static void killAll() { File[] all = new File("/proc").listFiles(); if (all == null) return; int me = android.os.Process.myPid(); for (File f : all) try { int pid = Integer.parseInt(f.getName()); if (pid != me && Os.stat(f.getPath()).st_uid == android.os.Process.myUid()) Os.kill(pid, 9); } catch (Exception e) { } }
+    /** Everything Linux started runs as this app; end all of it but ourselves, and look again: a program can start another one meanwhile. */
+    private static void killAll() {
+        int me = android.os.Process.myPid(); for (int i = 0; i < 40; i++) {
+            File[] all = new File("/proc").listFiles(); if (all == null) return; int left = 0;
+            for (File f : all) try { int pid = Integer.parseInt(f.getName()); if (pid != me && Os.stat(f.getPath()).st_uid == android.os.Process.myUid() && !Phone.read(f + "/stat").matches("(?s).*\\) [ZX] .*")) { left++; Os.kill(pid, 9); } } catch (Exception e) { }
+            if (left == 0) return; SystemClock.sleep(25); }
+        Log.w(TAG, "some programs of Linux do not end");
+    }
 
     private void run() {
         try {
             String r = root(this); killAll();
-            settle(r); if (update && new File(r, ".complete").exists()) replace(r); else if (!new File(r, ".complete").exists()) unpack(r);
+            Swap.settle(new File(r)); if (update && new File(r, ".complete").exists()) replace(r); else if (!new File(r, ".complete").exists()) unpack(r);
             dns(r); say("Starting Linux");
             for (String d : new String[] { "run/nixbox", "var/log/nixbox" }) new File(r, d).mkdirs();
             for (String f : new String[] { "speaker", "mic-wanted" }) { File p = new File(r + "/run/nixbox/" + f); if (!p.exists()) Os.mkfifo(p.getPath(), 0600); }
@@ -85,21 +91,14 @@ public class Box extends Service {
         say("Looking for Linux on GitHub"); Release l = Release.latest(this, "rootfs"); long free = getFilesDir().getUsableSpace(); if (free < l.size * 5 + 900_000_000L) throw new IOException("Linux needs " + (l.size * 5 / 1000_000 + 900) + " MB of free storage, and " + free / 1000_000 + " MB are free");
         File f = new File(getFilesDir(), "rootfs.tar.zst"); l.get(f, p -> say("Downloading Linux: " + p + "% of " + Math.round(l.size / 1e6) + " MB")); return f;
     }
-    private static void delete(String path) throws IOException { try { new ProcessBuilder("/system/bin/rm", "-rf", path).start().waitFor(); } catch (InterruptedException e) { throw new InterruptedIOException(); } if (new File(path).exists()) throw new IOException("cannot delete " + path); }
-    /** After a replacement that was cut off. The home folder moves last: while it is in the old system, that one is whole. */
-    private static void settle(String r) throws IOException {
-        File old = new File(r + ".old"); if (!old.exists()) return;
-        if (new File(old, "home/nixbox").exists()) { delete(r); if (!old.renameTo(new File(r))) throw new IOException("cannot restore Linux"); }
-        else { new File(r, ".complete").createNewFile(); delete(old.getPath()); }
-    }
     private void replace(String r) throws Exception {
-        File f = download(), old = new File(r + ".old"); if (!new File(r).renameTo(old)) throw new IOException("cannot put the old system aside");
+        File old = new File(r + ".old"); download(); Swap.move(new File(r), old, "cannot put the old system aside");
         try {
             unpack(r, true); say("Keeping your files"); for (String s : new String[] { "etc/passwd", "etc/shadow", "etc/group", "etc/gshadow", "etc/hostname", "etc/machine-id", "etc/localtime" }) copy(old, r, s);
             String[] keys = new File(old, "etc/ssh").list((d, n) -> n.startsWith("ssh_host_")); if (keys != null) for (String s : keys) copy(old, r, "etc/ssh/" + s);
-            delete(r + "/home"); if (!new File(old, "home").renameTo(new File(r, "home"))) throw new IOException("cannot move the home folder");
-        } catch (Exception e) { settle(r); throw e; }
-        settle(r);
+            killAll(); Swap.home(old, new File(r), m -> Log.w(TAG, m)); new File(r, ".complete").createNewFile();
+        } catch (Exception e) { Log.e(TAG, "replace", e); killAll(); Swap.settle(new File(r)); throw e; }
+        Swap.settle(new File(r));
     }
     private static void copy(File from, String to, String name) throws IOException { Path a = new File(from, name).toPath(), b = Paths.get(to, name); if (Files.exists(a, LinkOption.NOFOLLOW_LINKS)) Files.copy(a, b, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS); }
     /** Android's OpenGL for Linux, on phones whose GPU Linux cannot drive itself. */

@@ -8,7 +8,7 @@ inside the process, so there is no layer in between that costs speed.
 
 ## Download and install
 
-1. Open the **[release page](https://github.com/ecooxai/nixbox/releases)** and download the newest APK, the one at the top (now `NixBox-beta.apk`, 0.2.2).
+1. Open the **[release page](https://github.com/ecooxai/nixbox/releases)** and download the newest APK, the one at the top (now `NixBox-beta.apk`, 0.2.3).
 2. Open the file on an ARM64 phone with Android 13 or later, and let Android install it.
 3. The first start downloads Linux: about 300 MB for the full edition, 150 MB for the lite one. Keep about 2.5 GB free (1.6 GB for lite).
 4. The desktop opens by itself after 6 seconds, or press **Linux desktop** at the top right.
@@ -117,6 +117,7 @@ It needs Docker, clang 15, Android's public headers (AOSP) and a few system libr
 
     sudo ./tests/image.sh ~/nixbox-work/image-full      the image, before it goes to a phone
     ./tests/pointer.sh                                  no phone needed: the pointer stays visible while something draws beneath it
+    ./tests/swap.sh                                     no phone needed: an update of Linux keeps the home folder, also when it is cut off
     export ADB="adb -s SERIAL"
     ./tests/start.sh /tmp; ./tests/phone.sh; ./tests/ssh.sh 'bash -l' < tests/gpu.sh; ./tests/rotate.sh
     TARGET=60 python3 tests/game.py URL-PART 6          a game in Chromium, player moving (Chromium with --remote-debugging-port=9333; PORT= for Chrome of Android)

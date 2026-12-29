@@ -68,3 +68,6 @@ Android's screenrecord drops pictures when Linux keeps the GPU full (51 in 16 s 
 | Not tested yet | first start from the release nixbox-beta, and the new pointer, on the phone: it left the network |
 
 The pointer was drawn into X's picture; X takes it out when something beneath changes and puts it back only before it sleeps, and the timer that shows the picture ran in between.
+
+Beta 0.2.3: an update of Linux ended with "cannot move the home folder" on a user's phone. The app hid the reason, so **the cause is not known**. Now programs of Linux that survive are ended again before the move,
+the move is tried three times, then the folder is copied, and the reason is shown and logged. tests/swap.sh: 7 of 7 (moved, refused and copied, folder made anew meanwhile, cut off in three places, no home folder). Not run on a phone yet.
