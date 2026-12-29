@@ -1,6 +1,0 @@
-# The phone's speaker and microphone, as pipes to the app. Nothing here looks for hardware.
-load-module module-native-protocol-unix
-load-module module-pipe-sink file=/run/nixbox/speaker sink_name=speaker format=s16le rate=48000 channels=2 sink_properties=device.description=Speaker
-load-module module-pipe-source file=/run/nixbox/mic source_name=mic format=s16le rate=48000 channels=1 source_properties=device.description=Microphone
-set-default-sink speaker
-set-default-source mic
